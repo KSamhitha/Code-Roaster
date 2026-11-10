@@ -5,6 +5,7 @@ import pytest
 from app import linters
 from app.facts import compute_facts
 from app.linters import LintResult, run_linters
+from app.prompts import LINTER_UNAVAILABLE, build_roast_prompt, format_findings
 
 
 def rules(result: LintResult) -> set[str]:
@@ -84,10 +85,15 @@ def test_timeout_returns_linter_unavailable(monkeypatch, case):
     monkeypatch.setattr(linters, "eslint_command", lambda: ["eslint"])
     monkeypatch.setattr(linters.subprocess, "run", slow)
 
-    result = run_linters(case("buggy_get_user.js"), "javascript")
+    code = case("buggy_get_user.js")
+    result = run_linters(code, "javascript")
     assert result.linter_ok is False
     assert result.findings == []
     assert "timed out" in result.error
+
+    prompt = build_roast_prompt(code, "javascript", "medium", lint=result, facts=compute_facts(code, "javascript"))
+    assert LINTER_UNAVAILABLE in prompt
+    assert "No issues found" not in prompt
 
 
 def test_missing_linter_returns_linter_unavailable(monkeypatch):
@@ -155,3 +161,10 @@ def test_subprocess_uses_arg_list_and_timeout(monkeypatch):
 def test_filename(code, language, filename):
     assert linters._filename(code, language) == filename
 
+
+def test_format_findings_clean_vs_unavailable():
+    clean = LintResult(findings=[], linter_ok=True, tool="eslint")
+    down = LintResult(findings=[], linter_ok=False, tool="ruff", error="x")
+    assert format_findings(clean) == "No issues found by ESLint."
+    assert format_findings(down).startswith(LINTER_UNAVAILABLE)
+    assert "No issues found" not in format_findings(down)

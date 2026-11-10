@@ -3,6 +3,7 @@
 import logging
 import os
 import time
+from dataclasses import dataclass
 
 import anthropic
 
@@ -36,6 +37,18 @@ class LLMError(Exception):
         self.status_code = status_code
 
 
+@dataclass
+class LLMResult:
+    text: str
+    requested_model: str
+    model: str  # the model that actually answered (response.model)
+    served_by_fallback: bool
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float | None  # priced from `model`, not ROAST_MODEL
+    latency_ms: float
+
+
 def get_model() -> str:
     return os.environ.get("ROAST_MODEL") or DEFAULT_MODEL
 
@@ -59,8 +72,20 @@ def get_client() -> anthropic.AsyncAnthropic:
     return _client
 
 
-async def complete(prompt: str) -> str:
-    """Send a single-turn prompt and return the text reply."""
+def served_by_fallback(response) -> bool:
+    """True when a fallback model (not the requested one) produced this response.
+
+    Per the server-side fallback beta, a `fallback_message` entry in usage.iterations means a
+    fallback model ran (this also covers sticky turns, which carry no `fallback` content block).
+    A final refusal means the fallback declined too, so it didn't serve the response.
+    """
+    iterations = getattr(response.usage, "iterations", None) or []
+    ran = any(getattr(entry, "type", None) == "fallback_message" for entry in iterations)
+    return ran and response.stop_reason != "refusal"
+
+
+async def complete(prompt: str) -> LLMResult:
+    """Send a single-turn prompt and return the text reply plus which model served it."""
     model = get_model()
     client = get_client()
     params = {
@@ -94,13 +119,17 @@ async def complete(prompt: str) -> str:
     latency_ms = (time.perf_counter() - start) * 1000
 
     usage = response.usage
+    fallback = served_by_fallback(response)
+    cost = estimate_cost(response.model, usage.input_tokens, usage.output_tokens)
     logger.info(
-        "llm_call model=%s served_by=%s tokens_in=%d tokens_out=%d cost_usd=%s latency_ms=%.0f stop=%s request_id=%s",
+        "llm_call requested_model=%s model=%s served_by_fallback=%s tokens_in=%d tokens_out=%d "
+        "cost_usd=%s latency_ms=%.0f stop=%s request_id=%s",
         model,
         response.model,
+        fallback,
         usage.input_tokens,
         usage.output_tokens,
-        _fmt_cost(estimate_cost(response.model, usage.input_tokens, usage.output_tokens)),
+        _fmt_cost(cost),
         latency_ms,
         response.stop_reason,
         getattr(response, "_request_id", None),
@@ -112,7 +141,16 @@ async def complete(prompt: str) -> str:
     text = "".join(block.text for block in response.content if block.type == "text").strip()
     if not text:
         raise LLMError("LLM returned an empty response.", 502)
-    return text
+    return LLMResult(
+        text=text,
+        requested_model=model,
+        model=response.model,
+        served_by_fallback=fallback,
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+        cost_usd=cost,
+        latency_ms=latency_ms,
+    )
 
 
 def _fmt_cost(cost: float | None) -> str:

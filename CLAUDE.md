@@ -1,7 +1,7 @@
 # Code Roaster: project context
 
 ## What this is
-A web app that roasts code in a funny way and then gives real, useful feedback. Every roast is grounded in real static-analysis findings (ESLint for JS/TS, Ruff for Python). The model may only call something a bug if a linter found it; anything else must be labeled as opinion.
+A web app that roasts code in a funny way and then gives real, useful feedback. Every roast is grounded in real static-analysis findings (ESLint for JS/TS, Ruff for Python) and in code facts computed by the API (line count, indentation, semicolons). The model labels every issue LINTER (from a finding), SUSPECTED (its own bug, only with a line, a concrete failing input and the result) or OPINION (style; may not state facts about the code unless they come from the code facts).
 
 ## Stack
 - /web: Next.js (App Router, TypeScript, Tailwind), deployed on Vercel
