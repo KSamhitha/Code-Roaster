@@ -2,10 +2,31 @@
 
 Roasts your code, then gives real fixes. Roasts are grounded in static analysis (ESLint for JS/TS, Ruff for Python) plus code facts computed by the API.
 
+## Why grounding matters: same code, before and after
+
+The test file [`buggy_get_user.js`](evals/cases/buggy_get_user.js) has two real bugs: an off-by-one that makes every call crash, and a missing `return`.
+
+| | Day 1: prompt only | Day 2: linter + confidence levels |
+| --- | --- | --- |
+| Off-by-one crash | Called an "opinion" | **SUSPECTED**, with failing input `getUser([{ id: 1 }], 1)` → TypeError |
+| Missing return | Called an "opinion" | **SUSPECTED**, with an input |
+| `var`, `==`, unused variable | Mentioned loosely | **LINTER**, with exact line numbers from ESLint |
+| Invented facts | Yes (on clean code: a false "3-space indentation") | None. Formatting facts are computed in code |
+
+**What changed:** every issue is now labeled by how it's known. LINTER means a tool proved it. SUSPECTED means the model found it and must give an input that breaks the code. OPINION is style only and can't state facts about the code.
+
+![Day 2 roast with linter panel](docs/images/day2-buggy-roast.png)
+
+Full outputs: [Day 1 roast](docs/before-after/day1-buggy-roast.md) · [Day 2 roast](docs/before-after/day2-buggy-roast.md)
+
+## Project layout
+
 ```
 api/      FastAPI backend (Python 3.14); api/lint/ holds the ESLint + Ruff config
 web/      Next.js frontend
 prompts/  Prompt templates, loaded at runtime
+evals/    Test cases for the roast prompt, with expected results
+docs/     Before/after roast outputs and screenshots
 ```
 
 ## Run locally
