@@ -1,0 +1,13 @@
+{
+  "name": "code-roaster-lint",
+  "private": true,
+  "description": "Pinned ESLint toolchain used by the API to lint submitted JS/TS code. Installed into the Docker image.",
+  "type": "module",
+  "dependencies": {
+    "@eslint/js": "9.39.5",
+    "eslint": "9.39.5",
+    "globals": "17.14.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.72.2"
+  }
+}

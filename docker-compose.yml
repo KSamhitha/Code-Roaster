@@ -1,0 +1,12 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+      target: runtime
+    image: code-roaster-api
+    ports:
+      - "8000:8000"
+    env_file:
+      - api/.env
+    restart: unless-stopped

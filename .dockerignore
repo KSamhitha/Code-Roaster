@@ -1,0 +1,11 @@
+# Build context is the repo root; only api/, prompts/ and evals/ are needed.
+**/.env
+**/.env.*
+!**/.env.example
+**/node_modules
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+.git
+web

@@ -1,0 +1,6 @@
+# Ruff config for Python code submitted to /roast. Always passed explicitly with --config.
+target-version = "py314"
+
+[lint]
+# E722 (bare except) and E712 (== True) are part of E; listed explicitly because the roast relies on them.
+select = ["E", "F", "B", "E722", "E712", "SIM", "UP"]

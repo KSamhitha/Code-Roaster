@@ -5,7 +5,7 @@ A web app that roasts code in a funny way and then gives real, useful feedback. 
 
 ## Stack
 - /web: Next.js (App Router, TypeScript, Tailwind), deployed on Vercel
-- /api: Python 3.12, FastAPI, Pydantic v2, deployed with Docker on Render or Fly.io
+- /api: Python 3.14, FastAPI, Pydantic v2, deployed with Docker on Render or Fly.io (api/Dockerfile, built from the repo root; also bundles Node 22, ESLint 9 and Ruff, with lint config in api/lint/)
 - /prompts: prompt templates as .md files, loaded at runtime, never hardcoded
 - /evals: test cases for prompts (added in week 2)
 - Storage: Supabase (Postgres)
