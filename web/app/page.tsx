@@ -5,6 +5,27 @@ import { useState } from "react";
 type Language = "javascript" | "typescript" | "python";
 type Level = "mild" | "medium" | "savage";
 
+type Finding = {
+  tool: string;
+  rule: string;
+  line: number;
+  column: number;
+  message: string;
+  severity: "error" | "warning";
+};
+
+type RoastResult = {
+  roast: string;
+  findings: Finding[];
+  linter_ok: boolean;
+  linter: string;
+  linter_error: string | null;
+  model: string;
+  served_by_fallback: boolean;
+};
+
+const LINTER_NAMES: Record<string, string> = { eslint: "ESLint", ruff: "Ruff" };
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const MAX_CODE_CHARS = 20_000;
 const REQUEST_TIMEOUT_MS = 180_000;
@@ -14,7 +35,7 @@ export default function Home() {
   const [language, setLanguage] = useState<Language>("javascript");
   const [level, setLevel] = useState<Level>("medium");
   const [loading, setLoading] = useState(false);
-  const [roast, setRoast] = useState<string | null>(null);
+  const [result, setResult] = useState<RoastResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const tooLong = code.length > MAX_CODE_CHARS;
@@ -22,7 +43,7 @@ export default function Home() {
   async function handleRoast() {
     setLoading(true);
     setError(null);
-    setRoast(null);
+    setResult(null);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
@@ -37,7 +58,7 @@ export default function Home() {
         const detail = typeof data?.detail === "string" ? data.detail : `Request failed (${res.status}).`;
         throw new Error(detail);
       }
-      setRoast(data.roast);
+      setResult(data as RoastResult);
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") {
         setError("The roast took too long. Try again.");
@@ -124,9 +145,73 @@ export default function Home() {
       >
         {loading && <p className="animate-pulse opacity-70">Preheating the oven…</p>}
         {error && <p className="text-red-600">{error}</p>}
-        {roast && <div className="whitespace-pre-wrap text-sm leading-relaxed">{roast}</div>}
-        {!loading && !error && !roast && <p className="opacity-50">Your roast will appear here.</p>}
+        {result && <div className="whitespace-pre-wrap text-sm leading-relaxed">{result.roast}</div>}
+        {!loading && !error && !result && <p className="opacity-50">Your roast will appear here.</p>}
       </section>
+
+      {result && <LinterPanel result={result} />}
     </main>
+  );
+}
+
+function LinterPanel({ result }: { result: RoastResult }) {
+  const tool = LINTER_NAMES[result.linter] ?? result.linter;
+  const findings = [...result.findings].sort((a, b) => a.line - b.line || a.column - b.column);
+  const summary = result.linter_ok
+    ? `${findings.length} ${findings.length === 1 ? "finding" : "findings"}`
+    : "unavailable";
+
+  return (
+    <details className="rounded-md border border-neutral-300 dark:border-neutral-700">
+      <summary className="flex cursor-pointer items-center gap-2 px-4 py-3 text-sm font-medium">
+        What the linter found
+        <span className="opacity-60">
+          ({tool}: {summary})
+        </span>
+        {!result.linter_ok && (
+          <span className="rounded bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
+            ⚠ Linter unavailable
+          </span>
+        )}
+      </summary>
+      <div className="border-t border-neutral-300 px-4 py-3 text-sm dark:border-neutral-700">
+        {!result.linter_ok ? (
+          <p className="text-amber-800 dark:text-amber-300">
+            {tool} could not run for this request{result.linter_error ? `: ${result.linter_error}` : "."} The roast
+            above has no linter-confirmed bugs, so treat anything it calls a bug as suspected.
+          </p>
+        ) : findings.length === 0 ? (
+          <p className="opacity-70">{tool} found no issues.</p>
+        ) : (
+          <ul className="flex flex-col gap-2">
+            {findings.map((f, i) => (
+              // Separators are real text (not just CSS gaps) so the line reads and copies as
+              // "Line 2:3 · no-var · Unexpected var, ..." regardless of styling.
+              <li key={i} className="leading-relaxed">
+                <span className="whitespace-nowrap tabular-nums opacity-70">
+                  Line {f.line}:{f.column}
+                </span>
+                <span className="opacity-40"> · </span>
+                <code
+                  className={`rounded px-1.5 py-0.5 font-mono text-xs ${
+                    f.severity === "error"
+                      ? "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200"
+                      : "bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200"
+                  }`}
+                >
+                  {f.rule}
+                </code>
+                <span className="opacity-40"> · </span>
+                <span>{f.message}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="mt-3 text-xs opacity-50">
+          Answered by {result.model}
+          {result.served_by_fallback ? " (fallback model)" : ""}
+        </p>
+      </div>
+    </details>
   );
 }
