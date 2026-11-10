@@ -1,3 +1,6 @@
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+markers = [
+    "linters: needs the real ESLint and Ruff (run inside Docker; skipped locally if they're missing)",
+]
