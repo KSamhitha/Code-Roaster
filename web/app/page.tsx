@@ -14,8 +14,33 @@ type Finding = {
   severity: "error" | "warning";
 };
 
+type Source = "linter" | "suspected" | "opinion";
+
+type Issue = {
+  source: Source;
+  line: number | null;
+  rule: string | null;
+  title: string;
+  explanation: string;
+  failing_input: string | null;
+  fix: string;
+};
+
+type Categories = { bugs: number; readability: number; naming: number; best_practices: number };
+
+type Verification = {
+  dropped_invented_linter: number;
+  dropped_bad_line: number;
+  dropped_missing_input: number;
+  score_inconsistent: boolean;
+};
+
 type RoastResult = {
   roast: string;
+  score: number;
+  categories: Categories;
+  issues: Issue[];
+  verification: Verification;
   findings: Finding[];
   linter_ok: boolean;
   linter: string;
@@ -55,7 +80,9 @@ export default function Home() {
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
-        const detail = typeof data?.detail === "string" ? data.detail : `Request failed (${res.status}).`;
+        // Roast/LLM errors come back as {error}, request validation errors as {detail}.
+        const message = data?.error ?? data?.detail;
+        const detail = typeof message === "string" ? message : `Request failed (${res.status}).`;
         throw new Error(detail);
       }
       setResult(data as RoastResult);
@@ -145,12 +172,128 @@ export default function Home() {
       >
         {loading && <p className="animate-pulse opacity-70">Preheating the oven…</p>}
         {error && <p className="text-red-600">{error}</p>}
-        {result && <div className="whitespace-pre-wrap text-sm leading-relaxed">{result.roast}</div>}
+        {result && (
+          <div className="flex flex-col gap-4">
+            <ScoreCard score={result.score} categories={result.categories} />
+            <p className="whitespace-pre-wrap text-sm leading-relaxed">{result.roast}</p>
+            <DroppedNote verification={result.verification} />
+          </div>
+        )}
         {!loading && !error && !result && <p className="opacity-50">Your roast will appear here.</p>}
       </section>
 
+      {result && <IssuesList issues={result.issues} />}
       {result && <LinterPanel result={result} />}
     </main>
+  );
+}
+
+// 0-3 green, 4-6 amber, 7-10 red. Higher is worse.
+function crimeColor(value: number) {
+  if (value <= 3) return { text: "text-green-700 dark:text-green-400", bar: "bg-green-600" };
+  if (value <= 6) return { text: "text-amber-700 dark:text-amber-400", bar: "bg-amber-500" };
+  return { text: "text-red-700 dark:text-red-400", bar: "bg-red-600" };
+}
+
+const CATEGORY_LABELS: [keyof Categories, string][] = [
+  ["bugs", "Bugs"],
+  ["readability", "Readability"],
+  ["naming", "Naming"],
+  ["best_practices", "Best practices"],
+];
+
+function ScoreCard({ score, categories }: { score: number; categories: Categories }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-8 gap-y-4 rounded-md bg-neutral-100 p-4 dark:bg-neutral-900">
+      <div>
+        <div className="text-xs font-medium uppercase tracking-wide opacity-60">Code Crimes</div>
+        <div className={`text-5xl font-bold tabular-nums ${crimeColor(score).text}`}>
+          {score}
+          <span className="text-2xl opacity-60">/10</span>
+        </div>
+        <span className="sr-only">Code Crimes: {score}/10 (0 is spotless, 10 is a crime scene)</span>
+      </div>
+      <dl className="grid min-w-48 flex-1 grid-cols-[auto_1fr_auto] items-center gap-x-3 gap-y-1.5 text-xs">
+        {CATEGORY_LABELS.map(([key, label]) => {
+          const value = categories[key];
+          return (
+            <div key={key} className="contents">
+              <dt className="opacity-70">{label}</dt>
+              <dd className="h-2 overflow-hidden rounded-full bg-neutral-300 dark:bg-neutral-700">
+                <div className={`h-full rounded-full ${crimeColor(value).bar}`} style={{ width: `${value * 10}%` }} />
+              </dd>
+              <dd className="tabular-nums opacity-70">{value}</dd>
+            </div>
+          );
+        })}
+      </dl>
+    </div>
+  );
+}
+
+function DroppedNote({ verification }: { verification: Verification }) {
+  const dropped =
+    verification.dropped_invented_linter + verification.dropped_bad_line + verification.dropped_missing_input;
+  if (dropped === 0) return null;
+  return (
+    <p className="text-xs text-neutral-500">
+      {dropped} unverified {dropped === 1 ? "claim" : "claims"} removed
+    </p>
+  );
+}
+
+const SOURCE_GROUPS: { source: Source; label: string; badge: string }[] = [
+  { source: "linter", label: "LINTER", badge: "bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-200" },
+  { source: "suspected", label: "SUSPECTED", badge: "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200" },
+  {
+    source: "opinion",
+    label: "OPINION",
+    badge: "bg-neutral-200 text-neutral-800 dark:bg-neutral-800 dark:text-neutral-200",
+  },
+];
+
+function IssuesList({ issues }: { issues: Issue[] }) {
+  if (issues.length === 0) return null;
+  return (
+    <section className="flex flex-col gap-5">
+      <h2 className="text-lg font-semibold">Issues</h2>
+      {SOURCE_GROUPS.map(({ source, label, badge }) => {
+        const group = issues.filter((i) => i.source === source);
+        if (group.length === 0) return null;
+        return (
+          <div key={source} className="flex flex-col gap-3">
+            <h3 className="text-xs font-semibold tracking-wide opacity-60">
+              {label} ({group.length})
+            </h3>
+            <ul className="flex flex-col gap-3">
+              {group.map((issue, i) => (
+                <li key={i} className="rounded-md border border-neutral-300 p-3 text-sm dark:border-neutral-700">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`rounded px-1.5 py-0.5 text-xs font-semibold ${badge}`}>{label}</span>
+                    {issue.line !== null && <span className="tabular-nums text-xs opacity-60">Line {issue.line}</span>}
+                    {issue.rule && <code className="font-mono text-xs opacity-60">{issue.rule}</code>}
+                    <span className="font-medium">{issue.title}</span>
+                  </div>
+                  <p className="mt-2 leading-relaxed">{issue.explanation}</p>
+                  {issue.source === "suspected" && issue.failing_input && (
+                    <p className="mt-2">
+                      <span className="text-xs font-medium opacity-60">Failing input: </span>
+                      <code className="break-words rounded bg-neutral-100 px-1.5 py-0.5 font-mono text-xs dark:bg-neutral-900">
+                        {issue.failing_input}
+                      </code>
+                    </p>
+                  )}
+                  <p className="mt-2">
+                    <span className="text-xs font-medium opacity-60">Fix: </span>
+                    {issue.fix}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          </div>
+        );
+      })}
+    </section>
   );
 }
 
