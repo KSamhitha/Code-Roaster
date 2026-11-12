@@ -1,4 +1,5 @@
-"""Claude API wrapper: one call, with timeout, error mapping and usage/cost/latency logging."""
+"""Claude API wrapper: structured roast via one tool, with retry, timeout, error mapping and
+usage/cost/latency logging for every call."""
 
 import logging
 import os
@@ -6,6 +7,9 @@ import time
 from dataclasses import dataclass
 
 import anthropic
+from pydantic import ValidationError
+
+from app.schemas import ROAST_TOOL, ROAST_TOOL_NAME, RoastOutput
 
 logger = logging.getLogger("roaster.llm")
 
@@ -27,6 +31,17 @@ PRICING: dict[str, tuple[float, float]] = {
 FALLBACK_MODELS = {"claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"}
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
+# Forced tool use (tool_choice "tool"/"any") returns a 400 on these models. For them we send
+# tool_choice "auto" + a strict tool + a prompt instruction naming the tool.
+NO_FORCED_TOOL_CHOICE = {"claude-fable-5-1", "claude-mythos-5-1", "claude-opus-5-5", "claude-sonnet-5-5"}
+
+MAX_ATTEMPTS = 2  # first try + one retry with the validation error
+
+# Intended sampling temperature per roast level. NOT SENT: the anthropic SDK in use (2.x) sends
+# API version 2026-10-21, which rejects `temperature` on every model (and the SDK no longer has
+# the parameter). Tone is controlled by the level instructions in prompts/roast.md instead.
+LEVEL_TEMPERATURE = {"mild": 0.5, "medium": 0.7, "savage": 0.9}
+
 
 class LLMError(Exception):
     """Raised for any failure talking to the LLM. `status_code` is what the API should return."""
@@ -35,18 +50,6 @@ class LLMError(Exception):
         super().__init__(message)
         self.message = message
         self.status_code = status_code
-
-
-@dataclass
-class LLMResult:
-    text: str
-    requested_model: str
-    model: str  # the model that actually answered (response.model)
-    served_by_fallback: bool
-    input_tokens: int
-    output_tokens: int
-    cost_usd: float | None  # priced from `model`, not ROAST_MODEL
-    latency_ms: float
 
 
 def get_model() -> str:
@@ -84,22 +87,129 @@ def served_by_fallback(response) -> bool:
     return ran and response.stop_reason != "refusal"
 
 
-async def complete(prompt: str) -> LLMResult:
-    """Send a single-turn prompt and return the text reply plus which model served it."""
+@dataclass
+class RoastResult:
+    output: RoastOutput
+    requested_model: str
+    model: str  # the model that answered the final (accepted) attempt
+    served_by_fallback: bool
+    attempts: int
+    # Summed over all attempts; cost is None if any attempt's model has no known price.
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float | None
+    latency_ms: float
+
+
+async def roast(prompt: str, level: str) -> RoastResult:
+    """Ask for a structured roast via one tool call; on invalid output, retry once with the error.
+
+    Raises LLMError(502) if the second attempt is invalid too.
+    """
     model = get_model()
     client = get_client()
+    logger.info(
+        "roast_params model=%s level=%s temperature_for_level=%s temperature_sent=False tool_choice=%s",
+        model,
+        level,
+        LEVEL_TEMPERATURE.get(level),
+        "auto" if model in NO_FORCED_TOOL_CHOICE else "tool",
+    )
+    messages: list[dict] = [{"role": "user", "content": prompt}]
+    tokens_in = tokens_out = 0
+    costs: list[float | None] = []
+    latency = 0.0
+
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        response, call_ms = await _send(client, model, messages, attempt)
+        latency += call_ms
+        tokens_in += response.usage.input_tokens
+        tokens_out += response.usage.output_tokens
+        costs.append(estimate_cost(response.model, response.usage.input_tokens, response.usage.output_tokens))
+
+        if response.stop_reason == "refusal":
+            raise LLMError("The model declined to roast this code.", 422)
+
+        output, error, tool_use_id = parse_roast(response)
+        if output is not None:
+            total_cost = None if None in costs else sum(costs)
+            logger.info(
+                "roast_done attempts=%d tokens_in=%d tokens_out=%d cost_usd=%s latency_ms=%.0f",
+                attempt,
+                tokens_in,
+                tokens_out,
+                _fmt_cost(total_cost),
+                latency,
+            )
+            return RoastResult(
+                output=output,
+                requested_model=model,
+                model=response.model,
+                served_by_fallback=served_by_fallback(response),
+                attempts=attempt,
+                input_tokens=tokens_in,
+                output_tokens=tokens_out,
+                cost_usd=total_cost,
+                latency_ms=latency,
+            )
+
+        logger.warning("structured_output_invalid attempt=%d error=%s", attempt, error)
+        if attempt == MAX_ATTEMPTS:
+            raise LLMError(f"The model returned an invalid roast twice: {error}", 502)
+
+        # Append-only retry: keep the model's turn exactly as returned, then report the error.
+        messages.append({"role": "assistant", "content": response.content})
+        retry_text = f"Your output was invalid: {error}. Call the {ROAST_TOOL_NAME} tool again with corrected input."
+        if tool_use_id:
+            messages.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "tool_result", "tool_use_id": tool_use_id, "is_error": True, "content": retry_text}
+                    ],
+                }
+            )
+        else:
+            messages.append({"role": "user", "content": retry_text})
+
+    raise AssertionError("unreachable")
+
+
+def parse_roast(response) -> tuple[RoastOutput | None, str | None, str | None]:
+    """Return (output, error, tool_use_id). Exactly one of output/error is set."""
+    calls = [b for b in response.content if b.type == "tool_use" and b.name == ROAST_TOOL_NAME]
+    if not calls:
+        return None, f"no {ROAST_TOOL_NAME} tool call in the response", None
+    call = calls[0]
+    if response.stop_reason == "max_tokens":
+        return None, "the output was cut off (max_tokens); keep it shorter", call.id
+    try:
+        return RoastOutput.model_validate(call.input), None, call.id
+    except ValidationError as e:
+        return None, _format_validation_error(e), call.id
+
+
+def _format_validation_error(e: ValidationError) -> str:
+    parts = []
+    for err in e.errors(include_url=False)[:10]:
+        loc = ".".join(str(x) for x in err["loc"]) or "input"
+        parts.append(f"{loc}: {err['msg']}")
+    return "; ".join(parts)
+
+
+async def _send(client, model: str, messages: list[dict], attempt: int):
+    """One Messages API call with error mapping and usage/cost/latency logging."""
     params = {
         "model": model,
         "max_tokens": MAX_TOKENS,
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": messages,
+        "tools": [ROAST_TOOL],
+        "tool_choice": _tool_choice(model),
     }
-
     start = time.perf_counter()
     try:
         if model in FALLBACK_MODELS:
-            response = await client.beta.messages.create(
-                **params, betas=[FALLBACK_BETA], fallbacks="default"
-            )
+            response = await client.beta.messages.create(**params, betas=[FALLBACK_BETA], fallbacks="default")
         else:
             response = await client.messages.create(**params)
     except anthropic.APITimeoutError as e:
@@ -119,39 +229,29 @@ async def complete(prompt: str) -> LLMResult:
     latency_ms = (time.perf_counter() - start) * 1000
 
     usage = response.usage
-    fallback = served_by_fallback(response)
     cost = estimate_cost(response.model, usage.input_tokens, usage.output_tokens)
     logger.info(
         "llm_call requested_model=%s model=%s served_by_fallback=%s tokens_in=%d tokens_out=%d "
-        "cost_usd=%s latency_ms=%.0f stop=%s request_id=%s",
+        "cost_usd=%s latency_ms=%.0f stop=%s attempt=%d request_id=%s",
         model,
         response.model,
-        fallback,
+        served_by_fallback(response),
         usage.input_tokens,
         usage.output_tokens,
         _fmt_cost(cost),
         latency_ms,
         response.stop_reason,
+        attempt,
         getattr(response, "_request_id", None),
     )
+    return response, latency_ms
 
-    if response.stop_reason == "refusal":
-        raise LLMError("The model declined to roast this code.", 422)
 
-    text = "".join(block.text for block in response.content if block.type == "text").strip()
-    if not text:
-        raise LLMError("LLM returned an empty response.", 502)
-    return LLMResult(
-        text=text,
-        requested_model=model,
-        model=response.model,
-        served_by_fallback=fallback,
-        input_tokens=usage.input_tokens,
-        output_tokens=usage.output_tokens,
-        cost_usd=cost,
-        latency_ms=latency_ms,
-    )
-
+def _tool_choice(model: str) -> dict:
+    if model in NO_FORCED_TOOL_CHOICE:
+        # The prompt names the tool; parse_roast treats a missing call as invalid output (retried).
+        return {"type": "auto", "disable_parallel_tool_use": True}
+    return {"type": "tool", "name": ROAST_TOOL_NAME, "disable_parallel_tool_use": True}
 
 def _fmt_cost(cost: float | None) -> str:
     return "unknown" if cost is None else f"{cost:.6f}"

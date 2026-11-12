@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 load_dotenv()
@@ -14,6 +15,8 @@ from app import llm  # noqa: E402  (after load_dotenv so env vars are visible)
 from app.facts import CodeFacts, compute_facts  # noqa: E402
 from app.linters import Finding, run_linters  # noqa: E402
 from app.prompts import build_roast_prompt  # noqa: E402
+from app.schemas import Categories, Issue, Verification  # noqa: E402
+from app.verify import verify  # noqa: E402
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
 
@@ -36,8 +39,22 @@ class RoastRequest(BaseModel):
     level: Literal["mild", "medium", "savage"]
 
 
+class Usage(BaseModel):
+    attempts: int
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float | None
+    latency_ms: float
+
+
 class RoastResponse(BaseModel):
+    # Structured result (issues are the ones that survived verification).
     roast: str
+    score: int
+    categories: Categories
+    issues: list[Issue]
+    verification: Verification
+    # Grounding and metadata.
     findings: list[Finding]
     linter_ok: bool
     linter: str
@@ -45,6 +62,7 @@ class RoastResponse(BaseModel):
     facts: CodeFacts
     model: str
     served_by_fallback: bool
+    usage: Usage
 
 
 @app.get("/health")
@@ -52,8 +70,8 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/roast", response_model=RoastResponse)
-async def roast(req: RoastRequest) -> RoastResponse:
+@app.post("/roast", response_model=RoastResponse, responses={502: {"description": '{"error": "..."}'}})
+async def roast(req: RoastRequest) -> RoastResponse | JSONResponse:
     if len(req.code) > MAX_CODE_CHARS:
         raise HTTPException(status_code=413, detail=f"Code is too long (max {MAX_CODE_CHARS:,} characters).")
 
@@ -62,11 +80,16 @@ async def roast(req: RoastRequest) -> RoastResponse:
     facts = compute_facts(req.code, req.language)
     prompt = build_roast_prompt(code=req.code, language=req.language, level=req.level, lint=lint, facts=facts)
     try:
-        result = await llm.complete(prompt)
+        result = await llm.roast(prompt, req.level)
     except llm.LLMError as e:
-        raise HTTPException(status_code=e.status_code, detail=e.message) from e
+        return JSONResponse(status_code=e.status_code, content={"error": e.message})
+    output, verification = verify(result.output, lint.findings, facts.line_count)
     return RoastResponse(
-        roast=result.text,
+        roast=output.roast,
+        score=output.score,
+        categories=output.categories,
+        issues=output.issues,
+        verification=verification,
         findings=lint.findings,
         linter_ok=lint.linter_ok,
         linter=lint.tool,
@@ -74,4 +97,11 @@ async def roast(req: RoastRequest) -> RoastResponse:
         facts=facts,
         model=result.model,
         served_by_fallback=result.served_by_fallback,
+        usage=Usage(
+            attempts=result.attempts,
+            input_tokens=result.input_tokens,
+            output_tokens=result.output_tokens,
+            cost_usd=result.cost_usd,
+            latency_ms=round(result.latency_ms),
+        ),
     )
