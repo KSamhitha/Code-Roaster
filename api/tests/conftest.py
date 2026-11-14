@@ -33,6 +33,21 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip)
 
 
+@pytest.fixture(autouse=True)
+def no_real_supabase(monkeypatch):
+    """Tests never reach a real Supabase, even if api/.env has keys. Tests that need storage
+    set the env vars and swap in a mock transport themselves."""
+    from app import storage
+
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_SECRET_KEY", raising=False)
+
+    def blocked():
+        raise AssertionError("This test tried to call Supabase without mocking it.")
+
+    monkeypatch.setattr(storage, "make_client", blocked)
+
+
 @pytest.fixture
 def case():
     def read(name: str) -> str:
