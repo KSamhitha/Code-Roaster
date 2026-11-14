@@ -77,6 +77,8 @@ def test_selection_skips_vendor_tests_minified_and_large_files():
         tf("src/app.test.ts"),
         tf("src/app.spec.jsx"),
         tf("app/test_utils.py"),
+        tf("test.js"),
+        tf("src/tests.py"),
         tf("public/jquery.min.js"),
         tf("src/huge.py", MAX_FILE_BYTES + 1),
         tf("README.md"),
@@ -86,12 +88,17 @@ def test_selection_skips_vendor_tests_minified_and_large_files():
     assert [f.path for f in sel.chosen] == ["src/index.js"]
     assert sel.skipped == {
         "excluded_dir": 4,
-        "test": 5,
+        "test": 7,
         "minified": 1,
         "too_large": 1,
         "unsupported_type": 1,
         "unsafe_path": 1,
     }
+
+
+def test_names_that_only_contain_test_are_kept():
+    sel = select_files([tf("src/contest.js"), tf("latest.py"), tf("testing_utils.ts")])
+    assert sel.skipped == {}
 
 
 def test_selection_caps_file_count():
@@ -234,6 +241,47 @@ def test_redirect_is_not_followed(fake_github):
         asyncio.run(github.fetch_repo(REF))
     assert e.value.status_code == 404
     assert len(seen) == 1
+
+
+def test_renamed_repo_is_followed_by_numeric_id_only(fake_github):
+    moved = httpx.Response(301, headers={"location": "https://api.github.com/repositories/42"}, json={})
+    new_meta = {"full_name": "newowner/hello", "private": False, "visibility": "public", "default_branch": "main"}
+    seen = fake_github(
+        {
+            "/repos/octo/hello": moved,
+            "/repositories/42": httpx.Response(200, json=new_meta),
+            "/repos/newowner/hello/branches/main": httpx.Response(200, json={"commit": {"commit": {"tree": {"sha": "tree1"}}}}),
+            "/repos/newowner/hello/git/trees/tree1": httpx.Response(
+                200, json={"tree": [{"path": "index.js", "type": "blob", "size": 20, "sha": "blob1"}]}
+            ),
+            "/repos/newowner/hello/git/blobs/blob1": httpx.Response(200, json={"encoding": "base64", "content": b64("x\n")}),
+        }
+    )
+    snap = asyncio.run(github.fetch_repo(REF))
+    assert snap.ref == RepoRef("newowner", "hello")
+    assert [r.url.path for r in seen][:2] == ["/repos/octo/hello", "/repositories/42"]
+
+
+@pytest.mark.parametrize(
+    ("location", "full_name"),
+    [
+        ("https://api.github.com/repositories/42", "../evil"),
+        ("https://api.github.com/repositories/42", "a/b/c"),
+        ("https://api.github.com/repos/other/x", "other/x"),
+        ("https://evil.example/repositories/42", "other/x"),
+    ],
+)
+def test_suspicious_moves_are_not_followed(fake_github, location, full_name):
+    fake_github(
+        {
+            "/repos/octo/hello": httpx.Response(301, headers={"location": location}, json={}),
+            "/repositories/42": httpx.Response(200, json={"full_name": full_name, "private": False}),
+        }
+    )
+    with pytest.raises(GitHubError) as e:
+        asyncio.run(github.fetch_repo(REF))
+    assert e.value.status_code == 404
+    assert "has moved" in e.value.message
 
 
 def test_repo_with_no_roastable_files_is_422(fake_github):

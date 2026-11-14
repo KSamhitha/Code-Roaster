@@ -226,6 +226,7 @@ async def roast_repo(req: RepoRoastRequest) -> RepoRoastResponse | JSONResponse:
         snapshot = await github.fetch_repo(ref)
     except github.GitHubError as e:
         return JSONResponse(status_code=e.status_code, content={"error": e.message})
+    ref = snapshot.ref  # the current name, if the repo was renamed or transferred
 
     limit = asyncio.Semaphore(MAX_PARALLEL_LINTS)
 

@@ -43,7 +43,8 @@ _NAME = r"[A-Za-z0-9_.-]+"
 _REPO_URL = re.compile(
     rf"^https://github\.com/(?P<owner>{_NAME})/(?P<repo>{_NAME})(?:/tree/(?P<branch>[A-Za-z0-9_./-]+?))?/?$"
 )
-_TEST_FILE = re.compile(r"(\.(test|spec)\.[^/]+$)|(^test_[^/]*\.py$)|(_test\.py$)")
+# app.test.js, app.spec.ts, test_app.py, app_test.py, and files named test/tests/spec (e.g. a root test.js).
+_TEST_FILE = re.compile(r"(\.(test|spec)\.[^/]+$)|(^test_[^/]*\.py$)|(_test\.py$)|(^(test|tests|spec)\.[^.]+$)")
 
 
 class GitHubError(Exception):
@@ -212,13 +213,15 @@ def _is_rate_limited(resp: httpx.Response) -> bool:
     return False
 
 
-async def _get_json(client: httpx.AsyncClient, path: str, ref: RepoRef) -> dict:
-    try:
-        resp = await client.get(path)
-    except httpx.TimeoutException as e:
-        raise GitHubError(f"GitHub didn't answer within {GITHUB_TIMEOUT_SECONDS:.0f}s. Try again.", 504) from e
-    except httpx.HTTPError as e:
-        raise GitHubError("Could not reach GitHub.", 502) from e
+async def _get_json(client: httpx.AsyncClient, path: str, ref: RepoRef, resp: httpx.Response | None = None) -> dict:
+    """GET `path` (or check an already-received `resp`) and map errors to GitHubError."""
+    if resp is None:
+        try:
+            resp = await client.get(path)
+        except httpx.TimeoutException as e:
+            raise GitHubError(f"GitHub didn't answer within {GITHUB_TIMEOUT_SECONDS:.0f}s. Try again.", 504) from e
+        except httpx.HTTPError as e:
+            raise GitHubError("Could not reach GitHub.", 502) from e
 
     logger.info("github_call path=%s status=%d", path, resp.status_code)
     if resp.status_code == 200:
@@ -239,11 +242,44 @@ async def _get_json(client: httpx.AsyncClient, path: str, ref: RepoRef) -> dict:
     raise GitHubError(f"GitHub error ({resp.status_code}).", 502)
 
 
+# A renamed or transferred repo answers 301 with a Location like this. It's the only redirect we
+# follow, and only by rebuilding the URL ourselves from the numeric id.
+_MOVED_LOCATION = re.compile(r"^https://api\.github\.com/repositories/(?P<id>\d{1,20})$")
+_FULL_NAME = re.compile(rf"^(?P<owner>{_NAME})/(?P<repo>{_NAME})$")
+
+
+async def _repo_meta(client: httpx.AsyncClient, ref: RepoRef) -> tuple[RepoRef, dict]:
+    """Repo metadata, following one rename/transfer redirect. Returns the (possibly new) ref."""
+    path = f"/repos/{quote(ref.owner, safe='')}/{quote(ref.repo, safe='')}"
+    try:
+        resp = await client.get(path)
+    except httpx.TimeoutException as e:
+        raise GitHubError(f"GitHub didn't answer within {GITHUB_TIMEOUT_SECONDS:.0f}s. Try again.", 504) from e
+    except httpx.HTTPError as e:
+        raise GitHubError("Could not reach GitHub.", 502) from e
+    if resp.status_code != 301:
+        return ref, await _get_json(client, path, ref, resp)
+
+    moved = _MOVED_LOCATION.match(resp.headers.get("location", ""))
+    if moved is None:
+        raise GitHubError(f"Repo {ref.full_name} has moved. Use its new GitHub URL.", 404)
+    meta = await _get_json(client, f"/repositories/{moved['id']}", ref)
+    name = _FULL_NAME.match(str(meta.get("full_name", "")))
+    if name is None or ".." in name["owner"] or ".." in name["repo"]:
+        raise GitHubError(f"Repo {ref.full_name} has moved. Use its new GitHub URL.", 404)
+    new_ref = RepoRef(owner=name["owner"], repo=name["repo"], branch=ref.branch)
+    logger.info("github_repo_moved from=%s to=%s", ref.full_name, new_ref.full_name)
+    return new_ref, meta
+
+
 async def fetch_repo(ref: RepoRef) -> RepoSnapshot:
-    """Repo metadata -> branch -> recursive tree -> chosen blobs. Raises GitHubError."""
-    o, r = quote(ref.owner, safe=""), quote(ref.repo, safe="")
+    """Repo metadata -> branch -> recursive tree -> chosen blobs. Raises GitHubError.
+
+    The snapshot's ref is the repo's current name if it was renamed or transferred.
+    """
     async with make_client() as client:
-        meta = await _get_json(client, f"/repos/{o}/{r}", ref)
+        ref, meta = await _repo_meta(client, ref)
+        o, r = quote(ref.owner, safe=""), quote(ref.repo, safe="")
         if meta.get("private") or meta.get("visibility", "public") != "public":
             raise GitHubError(
                 f"Repo {ref.full_name} was not found, or it is private. Only public repos can be roasted.", 404
@@ -277,7 +313,7 @@ async def fetch_repo(ref: RepoRef) -> RepoSnapshot:
                 422,
             )
 
-        blobs = await asyncio.gather(*(_get_json(client, f"/repos/{o}/{r}/git/blobs/{f.sha}", ref) for f in selection.chosen))
+        blobs = await asyncio.gather(*(_get_json(client, f"/repos/{o}/{r}/git/blobs/{quote(f.sha, safe='')}", ref) for f in selection.chosen))
 
     skipped = dict(selection.skipped)
     files: list[RepoFile] = []
