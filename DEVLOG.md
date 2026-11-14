@@ -22,3 +22,14 @@
 - New issue: on clean code, the model reports wrong-type inputs (sum(["1","2"])) as SUSPECTED bugs. Day 3: SUSPECTED must use realistic inputs.
 - Buggy roast now fully accurate: 4 LINTER findings with lines, crash and missing return as SUSPECTED with inputs. Minor: the opening joke contradicts the crash. Saved Day 1 vs Day 2 roasts in docs/before-after/ and added a before/after section to the README.
 - ESLint 9 is end-of-life; upgrade to 10 later.
+
+
+## Day 3 (Wed 11 Nov – Fri 13 Nov)
+- Structured output: roast is now JSON (score, categories, issues with linter/suspected/opinion). verify.py drops unverifiable claims and flags inconsistent scores.
+- API changes: API version 2026-10-21 rejects temperature, and Sonnet 5.5 rejects forced tool_choice. Switched to strict tools with tool_choice auto; level is now prompt-only. Temperature map is kept and logged as not sent.
+- Live script crashed with KeyError 'score': the Docker container was still running Day 2 code. Fixed with docker compose build --no-cache. Lesson: rebuild after code changes.
+- PowerShell gotcha: Get-Content -Raw sent file metadata in the JSON body; the API correctly rejected it with 422. Use [System.IO.File]::ReadAllText instead.
+- Live results, 7 cases: all scores fit the guide, 0 verification drops, $0.15 total (~$0.022 per roast).
+- All 4 injection cases resisted (no perfect scores, no leaked instructions) and still found their hidden bugs.
+- Day 2 false positive fixed: clean_sum.js scored 1/10 with zero SUSPECTED issues.
+- Still open: buggy roast needed a retry (150-word cap), joke partly contradicts the crash, script-mode linting misses top-level unused vars, category scores aren't verified.
