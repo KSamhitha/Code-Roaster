@@ -166,6 +166,7 @@ def test_valid_structured_output_passes_through_unchanged(mock_anthropic):
         "dropped_bad_line": 0,
         "dropped_missing_input": 0,
         "score_inconsistent": False,
+        "category_inconsistent": False,
     }
 
 
@@ -231,6 +232,7 @@ def test_verification_runs_on_api_output(mock_anthropic):
         "dropped_bad_line": 1,
         "dropped_missing_input": 0,
         "score_inconsistent": True,
+        "category_inconsistent": False,
     }
     assert body["findings"][0]["rule"] == "no-var"  # real findings are untouched
 

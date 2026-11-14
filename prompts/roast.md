@@ -18,7 +18,7 @@ Every problem you report is an issue labeled with exactly one source:
 3. "opinion": style and taste. Opinions must not state facts about the code (counts, spacing, indentation, semicolons, line numbers, lengths) unless that fact appears in the code facts section above or in a finding. Say what you would prefer, not what the code "has". Opinions may use "line": null.
 
 Output: call the submit_roast tool exactly once. Its fields:
-- "roast": the funny part only, 150 words or fewer. No fixes or advice here; fixes go in the issues.
+- "roast": the funny part only, about 120 words (hard limit: 150 words; longer roasts are rejected). No fixes or advice here; fixes go in the issues.
 - "score": the Code Crimes score, an integer 0-10. 0 = spotless, 10 = crime scene. Higher is WORSE.
 - "categories": "bugs", "readability", "naming", "best_practices", each an integer 0-10 in the same direction (0 = spotless, 10 = crime scene).
 - "issues": every problem, most important first. Each has "source", "line" (integer or null), "rule" (linter id or null), "title" (short), "explanation", "failing_input" (suspected only, else null) and "fix" (a real, actionable fix).

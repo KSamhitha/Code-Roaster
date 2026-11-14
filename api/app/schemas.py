@@ -11,6 +11,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 ROAST_TOOL_NAME = "submit_roast"
 MAX_ROAST_WORDS = 150
+# What the prompt asks for. Lower than the hard limit so a slightly long roast still passes
+# validation instead of costing a retry (Day 3: a 150-word roast needed one).
+TARGET_ROAST_WORDS = 120
 
 Source = Literal["linter", "suspected", "opinion"]
 
@@ -60,6 +63,8 @@ class Verification(BaseModel):
     dropped_bad_line: int = 0
     dropped_missing_input: int = 0
     score_inconsistent: bool = False
+    # True when no linter or suspected issue survived but categories.bugs is above 2.
+    category_inconsistent: bool = False
 
 
 # JSON schema for the tool. Written by hand (not RoastOutput.model_json_schema()) because strict
@@ -79,7 +84,8 @@ ROAST_TOOL = {
         "properties": {
             "roast": {
                 "type": "string",
-                "description": f"The funny part only, {MAX_ROAST_WORDS} words or fewer. No fixes here.",
+                "description": f"The funny part only, about {TARGET_ROAST_WORDS} words "
+                f"(hard limit {MAX_ROAST_WORDS}). No fixes here.",
             },
             "score": {"type": "integer", "description": f"Code Crimes score. {_SCORE_DESC}"},
             "categories": {

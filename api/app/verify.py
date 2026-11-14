@@ -38,6 +38,14 @@ def verify(output: RoastOutput, findings: list[Finding], line_count: int) -> tup
         sources = sorted({i.source for i in kept})
         logger.warning("verify_score_inconsistent score=%d kept_sources=%s", output.score, sources)
 
+    v.category_inconsistent = not bugs_category_fits(output.categories.bugs, kept)
+    if v.category_inconsistent:
+        logger.warning(
+            "verify_category_inconsistent bugs=%d max_without_bug_issues=%d",
+            output.categories.bugs,
+            MAX_BUGS_WITHOUT_BUG_ISSUES,
+        )
+
     return output.model_copy(update={"issues": kept}), v
 
 
@@ -65,3 +73,14 @@ def score_fits_guide(score: int, issues: list[Issue]) -> bool:
     if "linter" in sources:
         return 2 <= score <= 6
     return score <= 3
+
+
+# A bugs category above this needs at least one linter or suspected issue to back it up.
+MAX_BUGS_WITHOUT_BUG_ISSUES = 2
+
+
+def bugs_category_fits(bugs: int, issues: list[Issue]) -> bool:
+    """Day 3 follow-up: clean_sum.js got bugs: 1 with no bug issues; flag anything above 2."""
+    if any(i.source in ("linter", "suspected") for i in issues):
+        return True
+    return bugs <= MAX_BUGS_WITHOUT_BUG_ISSUES

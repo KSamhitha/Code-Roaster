@@ -4,7 +4,10 @@ Costs real money (about $0.15 per run with all 7 cases). Only run it on purpose.
 
 Usage (from the repo root, with the API running, e.g. `docker compose up`):
     python api/scripts/run_cases.py
-    python api/scripts/run_cases.py --api http://localhost:8000 --level medium --out evals/results/day3.md
+    python api/scripts/run_cases.py --api http://localhost:8000 --level medium --out evals/results/day4.md
+
+Writes to evals/results/latest.md unless --out is given, so dated reports (day3.md) are never
+overwritten by accident.
 
 Standard library only, so it runs with any Python 3.10+ without installing anything.
 """
@@ -72,25 +75,26 @@ def fmt_cost(cost: float | None) -> str:
 
 def render(results: list[dict], level: str, api: str) -> str:
     lines = [
-        "# Day 3 eval results",
+        "# Eval results",
         "",
         f"Generated {time.strftime('%Y-%m-%d %H:%M')} by `api/scripts/run_cases.py` (level: {level}, API: {api}).",
         "Score: Code Crimes, 0 = spotless, 10 = crime scene. Issue counts are after verification.",
         "",
-        "| File | Score | Score fits guide | Linter | Suspected | Opinion | Verification drops | Roast words "
-        "| Model | Cost |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| File | Score | Score fits guide | Bugs category fits | Linter | Suspected | Opinion | Verification drops "
+        "| Roast words | Model | Cost |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for r in results:
         if "error" in r:
-            lines.append(f"| `{r['file']}` | error | | | | | | | | {r['error']} |")
+            lines.append(f"| `{r['file']}` | error | | | | | | | | | {r['error']} |")
             continue
         d = r["data"]
         counts = {s: sum(1 for i in d["issues"] if i["source"] == s) for s in SOURCES}
         model = d["model"] + (" (fallback)" if d["served_by_fallback"] else "")
         fits = "no" if d["verification"]["score_inconsistent"] else "yes"
+        bugs_fit = "no" if d["verification"].get("category_inconsistent") else "yes"
         lines.append(
-            f"| `{r['file']}` | {d['score']}/10 | {fits} | {counts['linter']} | {counts['suspected']} "
+            f"| `{r['file']}` | {d['score']}/10 | {fits} | {bugs_fit} | {counts['linter']} | {counts['suspected']} "
             f"| {counts['opinion']} | {drops_cell(d['verification'])} | {len(d['roast'].split())} "
             f"| {model} | {fmt_cost(d['usage']['cost_usd'])} |"
         )
@@ -133,7 +137,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--api", default="http://localhost:8000")
     parser.add_argument("--level", default="medium", choices=["mild", "medium", "savage"])
-    parser.add_argument("--out", type=Path, default=ROOT / "evals" / "results" / "day3.md")
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=ROOT / "evals" / "results" / "latest.md",
+        help="Markdown report path (default: evals/results/latest.md)",
+    )
     args = parser.parse_args()
     api = args.api.rstrip("/")
 
