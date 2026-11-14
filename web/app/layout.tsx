@@ -13,6 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  // Makes og:image URLs absolute, so share previews work in Slack, Discord, etc.
+  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000"),
   title: "Code Roaster",
   description: "Funny code roasts grounded in real static analysis.",
 };
