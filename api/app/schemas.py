@@ -35,6 +35,9 @@ class Categories(_Strict):
 
 class Issue(_Strict):
     source: Source
+    # Repo roasts: the path of the file the issue is in (verify.py drops paths we didn't send).
+    # Single snippets: null (verify.py clears it if the model sets one anyway).
+    file: str | None = None
     line: int | None
     rule: str | None
     title: str = Field(min_length=1)
@@ -62,6 +65,8 @@ class Verification(BaseModel):
     dropped_invented_linter: int = 0
     dropped_bad_line: int = 0
     dropped_missing_input: int = 0
+    # Repo roasts only: the issue names a file that wasn't sent (or no file at all).
+    dropped_bad_file: int = 0
     score_inconsistent: bool = False
     # True when no linter or suspected issue survived but categories.bugs is above 2.
     category_inconsistent: bool = False
@@ -102,10 +107,18 @@ ROAST_TOOL = {
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": ["source", "line", "rule", "title", "explanation", "failing_input", "fix"],
+                    "required": ["source", "file", "line", "rule", "title", "explanation", "failing_input", "fix"],
                     "properties": {
                         "source": {"type": "string", "enum": ["linter", "suspected", "opinion"]},
-                        "line": {"type": ["integer", "null"], "description": "1-based line number, or null."},
+                        "file": {
+                            **_NULLABLE_STR,
+                            "description": "Repo roasts: the exact path of the file the issue is in. "
+                            "Single snippets: null.",
+                        },
+                        "line": {
+                            "type": ["integer", "null"],
+                            "description": "1-based line number (in that file, for repo roasts), or null.",
+                        },
                         "rule": {
                             **_NULLABLE_STR,
                             "description": "Required for linter issues: the finding's exact rule id. Else null.",

@@ -168,3 +168,32 @@ def test_format_findings_clean_vs_unavailable():
     assert format_findings(clean) == "No issues found by ESLint."
     assert format_findings(down).startswith(LINTER_UNAVAILABLE)
     assert "No issues found" not in format_findings(down)
+
+
+# --- Repo files: JSX/TSX keep their extension ------------------------------------------------
+
+JSX_COMPONENT = """import Header from "./Header";
+
+export default function App({ items }) {
+  var count = items.length;
+  return <div><Header />{count == 0 ? "empty" : count}</div>;
+}
+"""
+
+
+@pytest.mark.linters
+@pytest.mark.parametrize(("path", "language"), [("src/App.jsx", "javascript"), ("src/App.tsx", "typescript")])
+def test_jsx_and_tsx_files_parse_and_components_are_not_unused(path, language):
+    result = run_linters(JSX_COMPONENT, language, path)
+    assert result.linter_ok, result.error
+    assert "syntax-error" not in rules(result), result.findings
+    assert {"no-var", "eqeqeq"} <= rules(result)
+    # Header is only used as <Header />: reporting it as unused would be a false LINTER finding.
+    assert not any("Header" in f.message for f in result.findings), result.findings
+
+
+def test_temp_filename_keeps_jsx_extension_only():
+    assert linters._filename("x", "javascript", "src/App.jsx") == "snippet.jsx"
+    assert linters._filename("x", "typescript", "a/B.TSX") == "snippet.tsx"
+    assert linters._filename("x", "javascript", "src/app.js") == "snippet.js"
+    assert linters._filename("x", "python", "a.py") == "snippet.py"

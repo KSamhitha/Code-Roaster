@@ -54,6 +54,7 @@ def test_valid_output_passes_through_unchanged():
         "dropped_invented_linter": 0,
         "dropped_bad_line": 0,
         "dropped_missing_input": 0,
+        "dropped_bad_file": 0,
         "score_inconsistent": False,
         "category_inconsistent": False,
     }
@@ -190,7 +191,7 @@ def test_prompt_asks_for_fewer_words_than_the_hard_limit():
     from app.schemas import MAX_ROAST_WORDS, TARGET_ROAST_WORDS
 
     assert TARGET_ROAST_WORDS < MAX_ROAST_WORDS
-    assert f"about {TARGET_ROAST_WORDS} words" in load_template("roast")
+    assert f"about {TARGET_ROAST_WORDS} words" in load_template("roast_rules")
 
 
 def test_schema_accepts_exactly_150_words():

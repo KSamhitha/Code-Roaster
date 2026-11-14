@@ -5,6 +5,7 @@ and a score that breaks the scoring guide is flagged (but not changed).
 """
 
 import logging
+from dataclasses import dataclass
 
 from app.linters import Finding
 from app.schemas import Issue, RoastOutput, Verification
@@ -12,22 +13,45 @@ from app.schemas import Issue, RoastOutput, Verification
 logger = logging.getLogger("roaster.verify")
 
 
+@dataclass
+class FileContext:
+    """What we sent the model about one file: its findings and its line count."""
+
+    findings: list[Finding]
+    line_count: int
+
+
 def verify(output: RoastOutput, findings: list[Finding], line_count: int) -> tuple[RoastOutput, Verification]:
-    """Return (output with only verifiable issues, verification counts)."""
-    real = {(f.rule, f.line) for f in findings}
+    """Single snippet. Return (output with only verifiable issues, verification counts).
+
+    Snippet issues have no file, so any `file` the model set is cleared.
+    """
+    issues = [i.model_copy(update={"file": None}) if i.file is not None else i for i in output.issues]
+    return _verify(output.model_copy(update={"issues": issues}), {None: FileContext(findings, line_count)})
+
+
+def verify_repo(output: RoastOutput, files: dict[str, FileContext]) -> tuple[RoastOutput, Verification]:
+    """Repo roast: every issue must name one of `files`, and its line/rule are checked against THAT file."""
+    return _verify(output, dict(files))
+
+
+def _verify(output: RoastOutput, files: dict[str | None, FileContext]) -> tuple[RoastOutput, Verification]:
+    real = {path: {(f.rule, f.line) for f in ctx.findings} for path, ctx in files.items()}
     v = Verification()
     kept: list[Issue] = []
 
     for issue in output.issues:
-        reason = _drop_reason(issue, real, line_count)
+        ctx = files.get(issue.file)
+        reason = "bad_file" if ctx is None else _drop_reason(issue, real[issue.file], ctx.line_count)
         if reason is None:
             kept.append(issue)
             continue
         setattr(v, f"dropped_{reason}", getattr(v, f"dropped_{reason}") + 1)
         logger.warning(
-            "verify_drop reason=%s source=%s line=%s rule=%s title=%r",
+            "verify_drop reason=%s source=%s file=%r line=%s rule=%s title=%r",
             reason,
             issue.source,
+            issue.file,
             issue.line,
             issue.rule,
             issue.title,

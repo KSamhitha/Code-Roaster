@@ -53,12 +53,13 @@ class LinterError(Exception):
     """Internal: the linter could not produce a usable result."""
 
 
-def run_linters(code: str, language: Language) -> LintResult:
+def run_linters(code: str, language: Language, path: str | None = None) -> LintResult:
+    """Lint one snippet or file. `path` (repo files only) lets .jsx/.tsx keep their extension."""
     tool = "ruff" if language == "python" else "eslint"
     start = time.perf_counter()
     try:
         with tempfile.TemporaryDirectory(prefix="roast-lint-") as tmp:
-            filename = _filename(code, language)
+            filename = _filename(code, language, path)
             (Path(tmp) / filename).write_text(code, encoding="utf-8")
             if tool == "eslint":
                 findings = _run_eslint(Path(tmp), filename)
@@ -77,9 +78,13 @@ def run_linters(code: str, language: Language) -> LintResult:
     return LintResult(findings=findings, linter_ok=True, tool=tool)
 
 
-def _filename(code: str, language: Language) -> str:
+def _filename(code: str, language: Language, path: str | None = None) -> str:
     if language == "python":
         return "snippet.py"
+    # JSX only parses in .jsx/.tsx files (see lint/eslint.config.js). The temp name is always
+    # "snippet.*": the real path is never used on disk.
+    if path is not None and path.lower().endswith((".jsx", ".tsx")):
+        return "snippet" + path[-4:].lower()
     is_module = bool(_ESM_SYNTAX.search(code))
     if language == "typescript":
         return "snippet.mts" if is_module else "snippet.ts"

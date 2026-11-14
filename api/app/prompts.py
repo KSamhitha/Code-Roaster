@@ -2,6 +2,7 @@
 
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from app.facts import CodeFacts, format_facts
@@ -66,5 +67,48 @@ def build_roast_prompt(code: str, language: str, level: str, lint: LintResult, f
             "level": level,
             "findings": format_findings(lint),
             "facts": format_facts(facts),
+            # Shared with roast_repo.md. Inserted as plain text (render is single-pass).
+            "rules": load_template("roast_rules").strip(),
+        },
+    )
+
+
+@dataclass
+class PromptFile:
+    path: str
+    language: str
+    code: str
+    lint: LintResult
+    facts: CodeFacts
+
+
+def format_repo_file(f: PromptFile) -> str:
+    return "\n".join(
+        [
+            f'<file path="{f.path}" language="{f.language}">',
+            "Code facts:",
+            format_facts(f.facts),
+            "Static analysis findings:",
+            format_findings(f.lint),
+            "<code>",
+            f.code.rstrip("\n"),
+            "</code>",
+            "</file>",
+        ]
+    )
+
+
+def build_repo_prompt(repo: str, branch: str, level: str, files: list[PromptFile]) -> str:
+    """`repo` and file paths must already be validated (app/github.py allows a safe charset only)."""
+    return render(
+        load_template("roast_repo"),
+        {
+            "repo": repo,
+            "branch": branch,
+            "level": level,
+            "file_count": str(len(files)),
+            "file_list": "\n".join(f"- {f.path} ({f.language}, {f.facts.line_count} lines)" for f in files),
+            "rules": load_template("roast_rules").strip(),
+            "files": "\n\n".join(format_repo_file(f) for f in files),
         },
     )

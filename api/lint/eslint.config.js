@@ -47,4 +47,27 @@ export default defineConfig([
     files: ["**/*.js", "**/*.ts"],
     languageOptions: { sourceType: "script" },
   },
+  {
+    // .jsx/.tsx (repo files only) are always modules with JSX enabled.
+    files: ["**/*.jsx", "**/*.tsx"],
+    extends: [js.configs.recommended],
+    languageOptions: {
+      ecmaVersion: "latest",
+      sourceType: "module",
+      globals: { ...globals.browser, ...globals.node },
+      parserOptions: { ecmaFeatures: { jsx: true } },
+    },
+    rules: strictRules,
+  },
+  {
+    files: ["**/*.tsx"],
+    extends: [tseslint.configs.recommended],
+    rules: { "no-unused-vars": "off", "@typescript-eslint/no-unused-vars": unusedVars },
+  },
+  {
+    // ESLint 9's core scope analysis doesn't count <Component /> as a use, so without
+    // eslint-plugin-react every imported component would be reported as unused (a false finding).
+    files: ["**/*.jsx"],
+    rules: { "no-unused-vars": "off" },
+  },
 ]);
