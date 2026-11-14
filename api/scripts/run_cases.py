@@ -145,7 +145,8 @@ def main() -> int:
     results = [run_case(api, p, args.level) for p in cases]
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(render(results, args.level, api), encoding="utf-8")
+    # newline="\n": LF on every OS (Python would write CRLF on Windows).
+    args.out.write_text(render(results, args.level, api), encoding="utf-8", newline="\n")
     failed = sum(1 for r in results if "error" in r)
     print(f"\nWrote {args.out}")
     print(f"Total cost: {fmt_cost(total_cost(results))}" + (f" ({failed} case(s) failed)" if failed else ""))
