@@ -148,7 +148,36 @@ def test_roast_rejects_oversized_code(mock_anthropic):
         json={"code": "x" * 20_001, "language": "python", "level": "mild"},
     )
     assert r.status_code == 413
+    assert r.json() == {"error": "Code is too long (max 20,000 characters)."}
     mock_anthropic.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"code": "x", "language": "ruby", "level": "mild"}, "language: Input should be"),
+        ({"code": "x", "language": "python"}, "level: Field required"),
+        ({"code": "", "language": "python", "level": "mild"}, "code: String should have at least 1 character"),
+    ],
+)
+def test_validation_errors_use_the_error_shape(mock_anthropic, body, expected):
+    r = client.post("/roast", json=body)
+    assert r.status_code == 422
+    assert list(r.json()) == ["error"]
+    assert r.json()["error"].startswith(expected)
+    mock_anthropic.assert_not_awaited()
+
+
+def test_malformed_json_uses_the_error_shape():
+    r = client.post("/roast", content=b"{not json", headers={"Content-Type": "application/json"})
+    assert r.status_code == 422
+    assert list(r.json()) == ["error"]
+
+
+def test_unknown_route_uses_the_error_shape():
+    r = client.get("/nope")
+    assert r.status_code == 404
+    assert r.json() == {"error": "Not Found"}
 
 
 # --- structured output ---------------------------------------------------------------------

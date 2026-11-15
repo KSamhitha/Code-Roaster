@@ -176,6 +176,8 @@ def test_linter_issue_must_match_that_files_findings(mocks):
 def test_bad_urls_are_400_and_never_fetched(mocks, url):
     r = client.post("/roast-repo", json={**REQ, "repo_url": url})
     assert r.status_code == 400
+    assert list(r.json()) == ["error"]
+    assert isinstance(r.json()["error"], str) and r.json()["error"]
     mocks.fetch.assert_not_awaited()
     mocks.create.assert_not_awaited()
 

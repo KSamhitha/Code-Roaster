@@ -4,11 +4,13 @@ import os
 from typing import Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 load_dotenv()
 
@@ -35,6 +37,30 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
 )
+
+
+# Every error response is {"error": "<message>"}, including FastAPI's own (HTTPException,
+# unknown routes, request validation), so clients only need to read one field.
+@app.exception_handler(StarletteHTTPException)
+async def http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    message = exc.detail if isinstance(exc.detail, str) else "Request failed."
+    return JSONResponse(status_code=exc.status_code, content={"error": message}, headers=exc.headers)
+
+
+def validation_message(exc: RequestValidationError) -> str:
+    """One readable line from the first validation error, e.g. "level: Input should be 'mild', ..."."""
+    errors = exc.errors()
+    if not errors:
+        return "Invalid request."
+    first = errors[0]
+    field = ".".join(str(part) for part in first.get("loc", ()) if part != "body")
+    message = first.get("msg", "Invalid value.")
+    return f"{field}: {message}" if field else message
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    return JSONResponse(status_code=422, content={"error": validation_message(exc)})
 
 
 class RoastRequest(BaseModel):

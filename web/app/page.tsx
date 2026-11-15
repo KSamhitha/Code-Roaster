@@ -54,7 +54,7 @@ export default function Home() {
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
-        // Roast/LLM/GitHub errors come back as {error}, request validation errors as {detail}.
+        // The API returns {error} for every failure; {detail} is kept for older API builds.
         const message = data?.error ?? data?.detail;
         throw new Error(typeof message === "string" ? message : `Request failed (${res.status}).`);
       }
