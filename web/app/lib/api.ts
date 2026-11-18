@@ -21,7 +21,12 @@ export async function getSavedRoast(id: string): Promise<SavedRoastLookup> {
     if (res.status === 404 || res.status === 400) return { status: "missing" };
     if (!res.ok) {
       const data = await res.json().catch(() => null);
-      return { status: "error", message: data?.error ?? `The API returned ${res.status}.` };
+      // The API returns {error}; {detail} is kept for older API builds.
+      const message = data?.error ?? data?.detail;
+      return {
+        status: "error",
+        message: typeof message === "string" ? message : `The API returned ${res.status}.`,
+      };
     }
     return { status: "ok", roast: (await res.json()) as SavedRoast };
   } catch {
