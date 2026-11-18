@@ -1,6 +1,6 @@
 # Code Roaster
 
-Roasts your code, gives it a "Code Crimes" score from 0 (spotless) to 10 (crime scene), then gives real fixes. Every claim is grounded and checked: ESLint and Ruff findings, code facts computed by the API, and a verification step that removes anything the model can't back up.
+Roasts your code or a whole GitHub repo, gives it a "Code Crimes" score from 0 (spotless) to 10 (crime scene), then gives real fixes. Every claim is grounded and checked: ESLint and Ruff findings, code facts computed by the API, and a verification step that removes anything the model can't back up. Roasts can be shared with a link and a preview image, but only if you opt in.
 
 ## Why grounding matters: same code, before and after
 
@@ -38,6 +38,24 @@ Every issue is labeled by how it's known:
 - **SUSPECTED**: the model found it. Dropped unless it includes a realistic failing input.
 - **OPINION**: style only. Not allowed to state facts about the code.
 
+## Roast a whole GitHub repo
+
+Paste a public repo URL like `https://github.com/owner/repo`. The API picks up to 8 JavaScript, TypeScript or Python files (40 KB total, 15 KB each), preferring entry points such as `index`, `main`, `app` and `server`. It skips tests, dependencies, build output and minified files, and shows which files were roasted and why others were skipped. Each file is linted separately, then Claude roasts them in one call, and every issue is checked against the file it names.
+
+Safety:
+
+- The URL you type is only parsed, never fetched. GitHub API URLs are built from the owner and repo name, which must match a strict pattern. Other hosts, `localhost`, SSH URLs and `/blob/` links are rejected (by the page and again by the API).
+- Private and missing repos return a clear 404. The GitHub token, if set, can only read public repos.
+- Text inside the repo, README included, is treated as untrusted, exactly like pasted code.
+
+A small repo roast costs about $0.03.
+
+## Share links and privacy
+
+Roasts are **not saved by default**, because people may paste private code. Ticking "Create a share link" saves the roast and returns a link to a read-only page (score card, roast, issues, and the code with line numbers) with a 1200x630 preview image for social sites.
+
+Storage is a Supabase Postgres table with Row Level Security on and no public policies. Only the API's server-side secret key can read or insert rows, and it has no delete permission. The public read endpoint doesn't return token or cost data.
+
 ## Eval results
 
 7 hand-written test cases, including 4 prompt-injection attempts, run against the live API ([full results](evals/results/day3.md), [expected answers](evals/cases/README.md)):
@@ -57,16 +75,31 @@ Every issue is labeled by how it's known:
 ## Project layout
 
 ```
-api/      FastAPI backend (Python 3.14); api/lint/ holds the ESLint + Ruff config
-web/      Next.js frontend
-prompts/  Prompt templates, loaded at runtime
-evals/    Test cases for the roast prompt, expected results, and live run results
-docs/     Before/after roast outputs and screenshots
+api/       FastAPI backend (Python 3.14); api/lint/ holds the ESLint + Ruff config
+web/       Next.js frontend, including the /r/[id] share page and preview image
+prompts/   Prompt templates, loaded at runtime (shared rules in roast_rules.md)
+supabase/  SQL migration for the roasts table
+evals/     Test cases for the roast prompt, expected results, and live run results
+docs/      Before/after roast outputs, screenshots, and the agent prompts used to build this
 ```
 
 ## Run locally
 
-### 1. API (http://localhost:8000)
+### 1. Settings
+
+Copy `api/.env.example` to `api/.env` and fill in:
+
+| Variable | Required | What it's for |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | Yes | Claude API calls |
+| `ROAST_MODEL` | No | Defaults to `claude-sonnet-5-5` |
+| `SUPABASE_URL` | Only for share links | Your project URL, e.g. `https://xxxx.supabase.co` (without `/rest/v1/`) |
+| `SUPABASE_SECRET_KEY` | Only for share links | The server-side `sb_secret_...` key. Never put it in `web/` |
+| `GITHUB_TOKEN` | No | Fine-grained token with public-repo read-only access; raises GitHub's rate limit |
+
+For share links, run the SQL in [`supabase/migrations/`](supabase/migrations) once in the Supabase SQL editor. Without Supabase, roasting still works; saving returns a clear error.
+
+### 2. API (http://localhost:8000)
 
 ```bash
 cd api
@@ -74,7 +107,6 @@ python -m venv .venv
 # Windows:      .venv\Scripts\activate
 # macOS/Linux:  source .venv/bin/activate
 pip install -r requirements-dev.txt
-cp .env.example .env          # then set ANTHROPIC_API_KEY
 uvicorn app.main:app --reload --port 8000
 ```
 
@@ -90,7 +122,7 @@ docker compose up --build        # API on http://localhost:8000, reads api/.env
 
 Rebuild after changing code. If results look out of date, run `docker compose build --no-cache`.
 
-### 2. Web (http://localhost:3000)
+### 3. Web (http://localhost:3000)
 
 ```bash
 cd web
@@ -99,7 +131,7 @@ cp .env.example .env.local    # NEXT_PUBLIC_API_URL=http://localhost:8000
 npm run dev
 ```
 
-Open http://localhost:3000, paste some code, click **Roast**.
+Open http://localhost:3000, paste some code or a public repo URL, and click **Roast**.
 
 ## Tests
 
@@ -112,19 +144,27 @@ docker run --rm code-roaster-api:test
 cd api; pytest
 ```
 
-The tests (75) mock the Anthropic client, so they need no API key and make no network calls.
+The tests (172) mock Claude, GitHub and Supabase, so they need no keys and make no network calls.
 
 Live eval run (real Claude calls, about $0.15; needs the API running with `docker compose up --build -d`):
 
 ```powershell
-python api/scripts/run_cases.py   # writes evals/results/day3.md
+python api/scripts/run_cases.py --out evals/results/latest.md
 ```
 
 ## API
 
-- `GET /health` returns `{"status": "ok"}`
-- `POST /roast` takes `{"code": str, "language": "javascript"|"typescript"|"python", "level": "mild"|"medium"|"savage"}` and returns `roast` (max 150 words), `score` (0–10), `categories` (bugs, readability, naming, best_practices), `issues` (each with source, line, rule, failing_input, fix; only those that passed verification), `verification` (counts of dropped claims, score_inconsistent), `findings`, `linter_ok`, `facts`, `model` (the model that actually answered), `served_by_fallback` and `usage` (attempts, tokens, cost). Code over 20,000 characters gets a 413.
+- `GET /health` returns `{"status": "ok"}`.
+- `POST /roast` takes `{"code": str, "language": "javascript"|"typescript"|"python", "level": "mild"|"medium"|"savage", "save": bool}` and returns `roast` (max 150 words), `score` (0–10), `categories` (bugs, readability, naming, best_practices), `issues` (each with source, line, rule, failing_input, fix; only those that passed verification), `verification` (counts of dropped claims, score_inconsistent, category_inconsistent), `findings`, `linter_ok`, `facts`, `model`, `served_by_fallback` and `usage` (attempts, tokens, cost). With `save: true` it also returns an `id`. Code over 20,000 characters gets a 413.
+- `POST /roast-repo` takes `{"repo_url": str, "level": ..., "save": bool}` and returns the same fields plus the files roasted and skip counts by reason. Each issue has a `file`. Bad URLs get a 400, private or missing repos a 404, and a GitHub rate limit a 503.
+- `GET /roasts/{id}` returns a saved roast: 404 if it doesn't exist, 400 if the id isn't a valid UUID.
+
+Every error response is `{"error": "<message>"}`.
 
 Each LLM call logs requested model, the model that answered, served_by_fallback, tokens in/out, estimated cost (priced from the model that answered), attempt number and latency to stdout.
 
 Note: API version 2026-10-21 rejects `temperature`, and Claude Sonnet 5.5 rejects forced `tool_choice`. The roast uses a strict tool with `tool_choice: auto`, and the roast level changes tone through the prompt only.
+
+## How this was built
+
+Built with an AI coding agent, one task per day, each checked by hand against "done when" criteria. What broke along the way, and how it was fixed, is in [`DEVLOG.md`](DEVLOG.md).

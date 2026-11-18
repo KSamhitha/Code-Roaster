@@ -33,3 +33,17 @@
 - All 4 injection cases resisted (no perfect scores, no leaked instructions) and still found their hidden bugs.
 - Day 2 false positive fixed: clean_sum.js scored 1/10 with zero SUSPECTED issues.
 - Still open: buggy roast needed a retry (150-word cap), joke partly contradicts the crash, script-mode linting misses top-level unused vars, category scores aren't verified.
+
+
+## Day 4 (Sat 14 Nov – Wed 18 Nov)
+- GitHub repo roasts: strict URL parsing (the typed URL is never fetched), up to 8 files / 40 KB, one Claude call, issues tagged by file and verified per file. A small repo roast costs about $0.03.
+- Saving is opt-in ("Create a share link"), because people may paste private code. Supabase table has RLS on with no public policies; only the server's secret key can read or insert, and it can't delete.
+- Supabase's new sb_secret_ keys aren't JWTs: sent only in the apikey header, never as a Bearer token. Used plain httpx because the Python client doesn't clearly support the new keys or Python 3.14.
+- Security edge case: GitHub redirects renamed repos. Only api.github.com/repositories/{id} redirects are followed, and the new name is re-checked.
+- Linter edge cases: a root-level test.js turned mocha's describe/it into 4 false linter issues (now treated as a test file); .jsx/.tsx need JSX parsing on.
+- Day 3 follow-ups done: ~120-word target (real roasts land around 139, under the 150 cap), category_inconsistent check, run_cases.py --out.
+- Roasted my own old project (End-to-end-Cell-Segmentation-using-Yolo-v8): 6/10, 8 files roasted, 48 skipped. Found real issues: app.run called twice, unchecked os.system calls, training triggered by a GET route.
+- Bad URLs are blocked twice: the page disables Roast and shows a hint, and the API returns 400 if called directly. Fixed: /blob/ links used to enable Roast and then fail.
+- All API errors now use one shape, {"error": "..."}, including validation errors and unknown routes.
+- Share page shows the code with line numbers (so "Line 2" matches), and proper language names (JavaScript, not Javascript).
+- Manual checks passed: repo roast, share page in a private window, 1200x630 preview image, no rows saved when the box is unticked. 172 tests pass.
