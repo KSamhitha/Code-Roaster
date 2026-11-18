@@ -12,8 +12,16 @@ const MAX_CODE_CHARS = 20_000;
 const PASTE_TIMEOUT_MS = 180_000;
 // GitHub fetches + up to 8 linter runs + one bigger LLM call.
 const REPO_TIMEOUT_MS = 240_000;
-// Loose check to enable the button; the API does the strict parsing.
-const LOOKS_LIKE_REPO = /^\s*https:\/\/github\.com\/[^/\s]+\/[^/\s]+/;
+// Mirrors the API's URL shape (api/app/github.py _REPO_URL) to enable the button and show the
+// hint; the API still does the full validation.
+const REPO_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(\/tree\/[A-Za-z0-9_./-]+?)?\/?$/;
+const MAX_REPO_URL_CHARS = 300;
+const REPO_URL_HINT = "Enter a public GitHub repo URL like https://github.com/owner/repo";
+
+function isRepoUrl(value: string): boolean {
+  const url = value.trim();
+  return url.length <= MAX_REPO_URL_CHARS && REPO_URL.test(url);
+}
 
 type Tab = "paste" | "repo";
 type Outcome = { kind: "paste"; data: RoastResult } | { kind: "repo"; data: RepoRoastResult };
@@ -32,8 +40,9 @@ export default function Home() {
   const [error, setError] = useState<string | null>(null);
 
   const tooLong = code.length > MAX_CODE_CHARS;
-  const canRoast =
-    !loading && (tab === "paste" ? code.trim() !== "" && !tooLong : LOOKS_LIKE_REPO.test(repoUrl));
+  const repoUrlValid = isRepoUrl(repoUrl);
+  const showRepoHint = repoUrl.trim() !== "" && !repoUrlValid;
+  const canRoast = !loading && (tab === "paste" ? code.trim() !== "" && !tooLong : repoUrlValid);
 
   async function handleRoast() {
     setLoading(true);
@@ -135,8 +144,15 @@ export default function Home() {
             onKeyDown={(e) => e.key === "Enter" && canRoast && handleRoast()}
             placeholder="https://github.com/owner/repo"
             spellCheck={false}
+            aria-invalid={showRepoHint}
+            aria-describedby={showRepoHint ? "repo-url-hint" : undefined}
             className={`${inputClass} font-mono text-sm`}
           />
+          {showRepoHint && (
+            <span id="repo-url-hint" className="text-xs text-red-600">
+              {REPO_URL_HINT}
+            </span>
+          )}
           <span className="text-xs opacity-60">
             Up to 8 JS, TS or Python files (40 KB total). Tests, dependencies and build output are skipped.
           </span>
