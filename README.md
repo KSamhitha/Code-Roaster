@@ -80,7 +80,7 @@ web/       Next.js frontend, including the /r/[id] share page and preview image
 prompts/   Prompt templates, loaded at runtime (shared rules in roast_rules.md)
 supabase/  SQL migration for the roasts table
 evals/     Test cases for the roast prompt, expected results, and live run results
-docs/      Before/after roast outputs, screenshots, and the agent prompts used to build this
+docs/      Before/after roast outputs and screenshots
 ```
 
 ## Run locally
