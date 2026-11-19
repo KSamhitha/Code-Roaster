@@ -336,7 +336,7 @@ async def roast(req: RoastRequest) -> RoastResponse | JSONResponse:
     facts = compute_facts(req.code, req.language)
     prompt = build_roast_prompt(code=req.code, language=req.language, level=req.level, lint=lint, facts=facts)
     try:
-        result = await llm.roast(prompt, req.level, deadline)
+        result = await llm.roast(prompt, req.level, deadline, llm.max_tokens())
     except llm.LLMError as e:
         return JSONResponse(status_code=e.status_code, content={"error": e.message})
     output, verification = verify(result.output, lint.findings, facts.line_count)
@@ -408,7 +408,7 @@ async def roast_repo(req: RepoRoastRequest) -> RepoRoastResponse | JSONResponse:
         repo=ref.full_name, branch=snapshot.branch, level=req.level, files=prompt_files
     )
     try:
-        result = await llm.roast(prompt, req.level, deadline)
+        result = await llm.roast(prompt, req.level, deadline, llm.repo_max_tokens())
     except llm.LLMError as e:
         return JSONResponse(status_code=e.status_code, content={"error": e.message})
 

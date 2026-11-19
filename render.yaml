@@ -46,6 +46,11 @@ services:
       # Check this once after deploying (DEPLOY.md step 6).
       - key: TRUSTED_PROXY_HOPS
         value: "1"
+      # Output caps per Claude call (snippet / repo); see api/.env.example.
+      - key: MAX_TOKENS
+        value: "5000"
+      - key: REPO_MAX_TOKENS
+        value: "14000"
       - key: LOG_LEVEL
         value: INFO
 

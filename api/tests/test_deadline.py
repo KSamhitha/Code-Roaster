@@ -86,15 +86,16 @@ def test_slow_claude_call_returns_504_at_the_deadline(fast_deadlines, monkeypatc
 
 def test_timed_out_call_still_counts_toward_the_budget(fast_deadlines, monkeypatch):
     use(monkeypatch, FakeClaude(delays=[30]))
-    monkeypatch.setenv("DAILY_BUDGET_USD", "0.10")
+    monkeypatch.setenv("DAILY_BUDGET_USD", "0.05")
     c = TestClient(app)
     assert c.post("/roast", json=PASTE).status_code == 504
 
-    # Worst case: the whole prompt plus a full MAX_TOKENS of output (16k x $10/M = $0.16 alone).
-    assert usage.tracker.cost_today >= llm.MAX_TOKENS * 10 / 1_000_000
+    # Worst case: the whole prompt plus the full snippet output cap (5k x $10/M = $0.05 alone),
+    # charged for 2 requests here (the call ran past its per-request timeout, so a retry may have run).
+    assert usage.tracker.cost_today >= 2 * llm.max_tokens() * 10 / 1_000_000
     assert usage.tracker.llm_timeouts == 1
     assert usage.tracker.llm_calls == 1
-    # That charge used up the $0.10 budget, so the next request never reaches Claude.
+    # That charge used up the $0.05 budget, so the next request never reaches Claude.
     r = c.post("/roast", json=PASTE)
     assert r.status_code == 503
 
@@ -212,8 +213,9 @@ def test_deadline_defaults_are_below_the_browser_timeouts(monkeypatch):
 def test_repo_roast_uses_the_repo_deadline(monkeypatch):
     seen = {}
 
-    async def fake_roast(prompt, level, deadline):
+    async def fake_roast(prompt, level, deadline, output_cap):
         seen["remaining"] = deadline - time.monotonic()
+        seen["output_cap"] = output_cap
         raise llm.LLMError(llm.TIMEOUT_MESSAGE, 504)
 
     async def fake_fetch(ref):
@@ -226,3 +228,4 @@ def test_repo_roast_uses_the_repo_deadline(monkeypatch):
     assert r.status_code == 504
     assert r.json() == TIMEOUT_BODY
     assert 200 < seen["remaining"] <= 210
+    assert seen["output_cap"] == llm.repo_max_tokens()

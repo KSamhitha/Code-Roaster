@@ -20,7 +20,13 @@ logger = logging.getLogger("roaster.llm")
 DEFAULT_MODEL = "claude-sonnet-5-5"
 # Upper bound for ONE HTTP request to Claude. The per-request deadline below usually cuts it shorter.
 LLM_TIMEOUT_SECONDS = float(os.environ.get("LLM_TIMEOUT_SECONDS", "90"))
-MAX_TOKENS = 16000
+
+# Output token caps per call, about 2.5x the largest real output seen (rounded up), from the
+# llm_call logs on 2026-11-19: snippet roasts peaked at 1,704 tokens out (Day 3 eval costs imply
+# at most about 2,000), and repo roasts at 5,450 (8-file repo). Hitting the cap means invalid
+# output (retried once, then 502), and the cap bounds what a timed-out call can cost.
+DEFAULT_MAX_TOKENS = 5000
+DEFAULT_REPO_MAX_TOKENS = 14000
 
 # Overall time budget per roast request (linting, GitHub, every Claude call and retry), kept below
 # the browser's own timeouts (180s paste, 240s repo in web/app/page.tsx) so the user gets our 504
@@ -119,6 +125,30 @@ def _env_seconds(name: str, default: float) -> float:
     return value
 
 
+def _env_tokens(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value < 1:
+        logger.warning("%s=%r is invalid; using %d", name, raw, default)
+        return default
+    return value
+
+
+def max_tokens() -> int:
+    """Output cap for a snippet roast (/roast)."""
+    return _env_tokens("MAX_TOKENS", DEFAULT_MAX_TOKENS)
+
+
+def repo_max_tokens() -> int:
+    """Output cap for a repo roast (/roast-repo): more files, more issues."""
+    return _env_tokens("REPO_MAX_TOKENS", DEFAULT_REPO_MAX_TOKENS)
+
+
 def roast_deadline_seconds() -> float:
     return _env_seconds("ROAST_DEADLINE_SECONDS", DEFAULT_ROAST_DEADLINE_SECONDS)
 
@@ -143,15 +173,15 @@ def call_plan(remaining: float) -> tuple[float, int]:
     return min(LLM_TIMEOUT_SECONDS, remaining), 0
 
 
-def timed_out_call_cost(model: str, messages: list[dict]) -> float:
+def timed_out_call_cost(model: str, messages: list[dict], output_cap: int) -> float:
     """Budget charge for a call that timed out, so it has no usage to read.
 
     We can't know what it cost: the API may finish (and bill) the request after we stop waiting.
     So charge the worst case: the whole prompt (about 3 characters per token, an overestimate for
-    code) plus a full MAX_TOKENS of output.
+    code) plus the call's full output cap (max_tokens).
     """
     chars = len(json.dumps(messages, default=str)) + len(json.dumps(ROAST_TOOL))
-    return budget_cost(model, math.ceil(chars / 3), MAX_TOKENS)
+    return budget_cost(model, math.ceil(chars / 3), output_cap)
 
 
 def served_by_fallback(response) -> bool:
@@ -180,15 +210,21 @@ class RoastResult:
     latency_ms: float
 
 
-async def roast(prompt: str, level: str, deadline: float | None = None) -> RoastResult:
-    """Ask for a structured roast via one tool call; on invalid output, retry once with the error.
+async def roast(
+    prompt: str, level: str, deadline: float | None = None, output_cap: int | None = None
+) -> RoastResult:
+    """Ask for a structured roast via one tool call; on invalid output (including a response cut
+    off at max_tokens), retry once with the error.
 
     `deadline` (time.monotonic()) bounds the whole thing; it defaults to ROAST_DEADLINE_SECONDS
-    from now. Raises LLMError(502) if the second attempt is invalid too, and LLMError(504) if
-    there's no time left to start an attempt or a call runs into the deadline.
+    from now. `output_cap` is max_tokens per call; it defaults to the snippet cap (MAX_TOKENS).
+    Raises LLMError(502) if the second attempt is invalid too, and LLMError(504) if there's no
+    time left to start an attempt or a call runs into the deadline.
     """
     if deadline is None:
         deadline = deadline_after(roast_deadline_seconds())
+    if output_cap is None:
+        output_cap = max_tokens()
     model = get_model()
     client = get_client()
     logger.info(
@@ -204,7 +240,7 @@ async def roast(prompt: str, level: str, deadline: float | None = None) -> Roast
     latency = 0.0
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        response, call_ms = await _send(client, model, messages, attempt, deadline)
+        response, call_ms = await _send(client, model, messages, attempt, deadline, output_cap)
         latency += call_ms
         tokens_in += response.usage.input_tokens
         tokens_out += response.usage.output_tokens
@@ -261,11 +297,14 @@ async def roast(prompt: str, level: str, deadline: float | None = None) -> Roast
 def parse_roast(response) -> tuple[RoastOutput | None, str | None, str | None]:
     """Return (output, error, tool_use_id). Exactly one of output/error is set."""
     calls = [b for b in response.content if b.type == "tool_use" and b.name == ROAST_TOOL_NAME]
+    tool_use_id = calls[0].id if calls else None
+    # Checked first: a cut-off response is never parsed, even if the partial tool input happens
+    # to validate (e.g. the issues list stopped early). It's invalid output, so it gets retried.
+    if response.stop_reason == "max_tokens":
+        return None, "the output was cut off (max_tokens); keep it shorter", tool_use_id
     if not calls:
         return None, f"no {ROAST_TOOL_NAME} tool call in the response", None
     call = calls[0]
-    if response.stop_reason == "max_tokens":
-        return None, "the output was cut off (max_tokens); keep it shorter", call.id
     try:
         return RoastOutput.model_validate(call.input), None, call.id
     except ValidationError as e:
@@ -280,7 +319,7 @@ def _format_validation_error(e: ValidationError) -> str:
     return "; ".join(parts)
 
 
-async def _send(client, model: str, messages: list[dict], attempt: int, deadline: float):
+async def _send(client, model: str, messages: list[dict], attempt: int, deadline: float, output_cap: int):
     """One Messages API call (plus at most one SDK retry), bounded by `deadline`, with error
     mapping and usage/cost/latency logging."""
     remaining = deadline - time.monotonic()
@@ -292,7 +331,7 @@ async def _send(client, model: str, messages: list[dict], attempt: int, deadline
         client = client.with_options(max_retries=retries)
     params = {
         "model": model,
-        "max_tokens": MAX_TOKENS,
+        "max_tokens": output_cap,
         "messages": messages,
         "tools": [ROAST_TOOL],
         "tool_choice": _tool_choice(model),
@@ -313,7 +352,7 @@ async def _send(client, model: str, messages: list[dict], attempt: int, deadline
         # we waited longer than one request's timeout; fast failures before a retry aren't billed.
         waited = time.perf_counter() - start
         requests = 1 + retries if waited > timeout else 1
-        charge = timed_out_call_cost(model, messages) * requests
+        charge = timed_out_call_cost(model, messages, output_cap) * requests
         usage_module.tracker.record_llm_timeout(charge, attempt)
         logger.warning(
             "llm_timeout model=%s attempt=%d request_timeout_s=%.0f sdk_retries=%d waited_ms=%.0f "
