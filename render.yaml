@@ -50,6 +50,11 @@ services:
         value: INFO
 
       # --- Timeouts (seconds) ---
+      # Whole-request deadlines; keep them below the browser's 180s / 240s.
+      - key: ROAST_DEADLINE_SECONDS
+        value: "150"
+      - key: REPO_ROAST_DEADLINE_SECONDS
+        value: "210"
       - key: LLM_TIMEOUT_SECONDS
         value: "90"
       - key: LINT_TIMEOUT_SECONDS

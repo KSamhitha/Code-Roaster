@@ -57,6 +57,7 @@ class UsageTracker:
         # Since the process started.
         self.llm_calls = 0
         self.unpriced_llm_calls = 0
+        self.llm_timeouts = 0
         self.retries = 0
         self.roasts: Counter[str] = Counter()
         self._roast_cost_sum = 0.0
@@ -109,6 +110,13 @@ class UsageTracker:
                     self.cost_today,
                     budget,
                 )
+
+    def record_llm_timeout(self, estimated_cost_usd: float, attempt: int) -> None:
+        """A Claude call that ran into the deadline: no usage came back, so the caller passes a
+        worst-case estimate. It counts toward today's budget like any other call."""
+        self.record_llm_call(estimated_cost_usd, attempt)
+        with self._lock:
+            self.llm_timeouts += 1
 
     def record_unpriced_call(self) -> None:
         with self._lock:
@@ -170,6 +178,7 @@ class UsageTracker:
                     "roasts_by_endpoint": {"roast": self.roasts["roast"], "roast_repo": self.roasts["roast_repo"]},
                     "llm_calls": self.llm_calls,
                     "unpriced_llm_calls": self.unpriced_llm_calls,
+                    "llm_timeouts": self.llm_timeouts,
                     "avg_cost_usd": round(self._roast_cost_sum / self._roast_cost_n, 6) if self._roast_cost_n else None,
                     "avg_latency_ms": round(self._latency_sum_ms / total) if total else None,
                     "retries": self.retries,

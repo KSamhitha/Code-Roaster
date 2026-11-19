@@ -1,7 +1,10 @@
 """Claude API wrapper: structured roast via one tool, with retry, timeout, error mapping and
 usage/cost/latency logging for every call."""
 
+import asyncio
+import json
 import logging
+import math
 import os
 import time
 from dataclasses import dataclass
@@ -15,8 +18,23 @@ from app.schemas import ROAST_TOOL, ROAST_TOOL_NAME, RoastOutput
 logger = logging.getLogger("roaster.llm")
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
+# Upper bound for ONE HTTP request to Claude. The per-request deadline below usually cuts it shorter.
 LLM_TIMEOUT_SECONDS = float(os.environ.get("LLM_TIMEOUT_SECONDS", "90"))
 MAX_TOKENS = 16000
+
+# Overall time budget per roast request (linting, GitHub, every Claude call and retry), kept below
+# the browser's own timeouts (180s paste, 240s repo in web/app/page.tsx) so the user gets our 504
+# message instead of a generic abort.
+DEFAULT_ROAST_DEADLINE_SECONDS = 150.0
+DEFAULT_REPO_ROAST_DEADLINE_SECONDS = 210.0
+# Don't start a Claude call (a roast attempt or an SDK retry) with less time left than this:
+# it would most likely be cut off, and we'd pay for it anyway.
+MIN_CALL_SECONDS = 15.0
+# The SDK retries once (429, 5xx, connection errors, timeouts), but only when a full retry still
+# fits before the deadline. Its backoff before a retry is a few seconds; this leaves room for it.
+SDK_MAX_RETRIES = 1
+RETRY_BACKOFF_ALLOWANCE_SECONDS = 5.0
+TIMEOUT_MESSAGE = "The roast took too long, please try again."
 
 # USD per 1M tokens (input, output). Unknown models log cost as None.
 PRICING: dict[str, tuple[float, float]] = {
@@ -83,8 +101,57 @@ def get_client() -> anthropic.AsyncAnthropic:
     if _client is None:
         if not os.environ.get("ANTHROPIC_API_KEY"):
             raise LLMError("ANTHROPIC_API_KEY is not set on the server.", status_code=500)
-        _client = anthropic.AsyncAnthropic(timeout=LLM_TIMEOUT_SECONDS, max_retries=2)
+        _client = anthropic.AsyncAnthropic(timeout=LLM_TIMEOUT_SECONDS, max_retries=SDK_MAX_RETRIES)
     return _client
+
+
+def _env_seconds(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = -1.0
+    if not math.isfinite(value) or value <= 0:
+        logger.warning("%s=%r is invalid; using %.0f", name, raw, default)
+        return default
+    return value
+
+
+def roast_deadline_seconds() -> float:
+    return _env_seconds("ROAST_DEADLINE_SECONDS", DEFAULT_ROAST_DEADLINE_SECONDS)
+
+
+def repo_roast_deadline_seconds() -> float:
+    return _env_seconds("REPO_ROAST_DEADLINE_SECONDS", DEFAULT_REPO_ROAST_DEADLINE_SECONDS)
+
+
+def deadline_after(seconds: float) -> float:
+    """A deadline on the time.monotonic() clock."""
+    return time.monotonic() + seconds
+
+
+def call_plan(remaining: float) -> tuple[float, int]:
+    """(per-request timeout, SDK max_retries) for a call with `remaining` seconds left.
+
+    A retry is allowed only if the first request AND the retry can each run to their timeout and
+    still finish before the deadline, so the SDK never starts a retry it can't finish.
+    """
+    if remaining >= 2 * MIN_CALL_SECONDS + RETRY_BACKOFF_ALLOWANCE_SECONDS:
+        return min(LLM_TIMEOUT_SECONDS, (remaining - RETRY_BACKOFF_ALLOWANCE_SECONDS) / 2), SDK_MAX_RETRIES
+    return min(LLM_TIMEOUT_SECONDS, remaining), 0
+
+
+def timed_out_call_cost(model: str, messages: list[dict]) -> float:
+    """Budget charge for a call that timed out, so it has no usage to read.
+
+    We can't know what it cost: the API may finish (and bill) the request after we stop waiting.
+    So charge the worst case: the whole prompt (about 3 characters per token, an overestimate for
+    code) plus a full MAX_TOKENS of output.
+    """
+    chars = len(json.dumps(messages, default=str)) + len(json.dumps(ROAST_TOOL))
+    return budget_cost(model, math.ceil(chars / 3), MAX_TOKENS)
 
 
 def served_by_fallback(response) -> bool:
@@ -113,11 +180,15 @@ class RoastResult:
     latency_ms: float
 
 
-async def roast(prompt: str, level: str) -> RoastResult:
+async def roast(prompt: str, level: str, deadline: float | None = None) -> RoastResult:
     """Ask for a structured roast via one tool call; on invalid output, retry once with the error.
 
-    Raises LLMError(502) if the second attempt is invalid too.
+    `deadline` (time.monotonic()) bounds the whole thing; it defaults to ROAST_DEADLINE_SECONDS
+    from now. Raises LLMError(502) if the second attempt is invalid too, and LLMError(504) if
+    there's no time left to start an attempt or a call runs into the deadline.
     """
+    if deadline is None:
+        deadline = deadline_after(roast_deadline_seconds())
     model = get_model()
     client = get_client()
     logger.info(
@@ -133,7 +204,7 @@ async def roast(prompt: str, level: str) -> RoastResult:
     latency = 0.0
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        response, call_ms = await _send(client, model, messages, attempt)
+        response, call_ms = await _send(client, model, messages, attempt, deadline)
         latency += call_ms
         tokens_in += response.usage.input_tokens
         tokens_out += response.usage.output_tokens
@@ -209,23 +280,53 @@ def _format_validation_error(e: ValidationError) -> str:
     return "; ".join(parts)
 
 
-async def _send(client, model: str, messages: list[dict], attempt: int):
-    """One Messages API call with error mapping and usage/cost/latency logging."""
+async def _send(client, model: str, messages: list[dict], attempt: int, deadline: float):
+    """One Messages API call (plus at most one SDK retry), bounded by `deadline`, with error
+    mapping and usage/cost/latency logging."""
+    remaining = deadline - time.monotonic()
+    if remaining < MIN_CALL_SECONDS:
+        logger.warning("roast_deadline_skip attempt=%d remaining_s=%.1f (not starting a call)", attempt, remaining)
+        raise LLMError(TIMEOUT_MESSAGE, 504)
+    timeout, retries = call_plan(remaining)
+    if retries != SDK_MAX_RETRIES:
+        client = client.with_options(max_retries=retries)
     params = {
         "model": model,
         "max_tokens": MAX_TOKENS,
         "messages": messages,
         "tools": [ROAST_TOOL],
         "tool_choice": _tool_choice(model),
+        "timeout": timeout,
     }
     start = time.perf_counter()
     try:
         if model in FALLBACK_MODELS:
-            response = await client.beta.messages.create(**params, betas=[FALLBACK_BETA], fallbacks="default")
+            call = client.beta.messages.create(**params, betas=[FALLBACK_BETA], fallbacks="default")
         else:
-            response = await client.messages.create(**params)
-    except anthropic.APITimeoutError as e:
-        raise LLMError(f"LLM timed out after {LLM_TIMEOUT_SECONDS:.0f}s.", 504) from e
+            call = client.messages.create(**params)
+        # Hard stop at the deadline, whatever the SDK is doing (e.g. sleeping before a retry
+        # because the API sent a long Retry-After).
+        response = await asyncio.wait_for(call, timeout=max(deadline - time.monotonic(), 0.001))
+    except (anthropic.APITimeoutError, TimeoutError) as e:
+        # No usage to read, but the request(s) may still be billed: charge the worst case for
+        # each request that may have run long. A second one (the SDK retry) can only have run if
+        # we waited longer than one request's timeout; fast failures before a retry aren't billed.
+        waited = time.perf_counter() - start
+        requests = 1 + retries if waited > timeout else 1
+        charge = timed_out_call_cost(model, messages) * requests
+        usage_module.tracker.record_llm_timeout(charge, attempt)
+        logger.warning(
+            "llm_timeout model=%s attempt=%d request_timeout_s=%.0f sdk_retries=%d waited_ms=%.0f "
+            "charged_requests=%d budget_charge_usd=%.6f (estimated)",
+            model,
+            attempt,
+            timeout,
+            retries,
+            waited * 1000,
+            requests,
+            charge,
+        )
+        raise LLMError(TIMEOUT_MESSAGE, 504) from e
     except anthropic.AuthenticationError as e:
         raise LLMError("LLM authentication failed. Check ANTHROPIC_API_KEY.", 500) from e
     except anthropic.NotFoundError as e:

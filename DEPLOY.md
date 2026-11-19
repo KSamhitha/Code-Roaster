@@ -155,6 +155,7 @@ Open `SITE` in a browser:
 1. Paste a small snippet and click **Roast**. A roast appears in about 10 to 30 seconds (about a minute if Render was asleep).
    - **"Could not reach the API at ...":** open DevTools > Console. A CORS error means you should redo step 10. A wrong URL means you should fix `NEXT_PUBLIC_API_URL` and redeploy Vercel.
    - **"Daily roast budget used up":** check `/stats`. The budget resets at 00:00 UTC.
+   - **"The roast took too long, please try again.":** the request hit its deadline (150s, or 210s for repos). One-off: retry. Often: check `/stats` (`llm_timeouts`) and the Render logs for `llm_timeout` lines. Each timeout is charged $0.17 to $0.35 against the daily budget, as a worst-case estimate.
 2. Tick **Create a share link**, roast again, and open the link in a private window. The page should start with `SITE/r/`.
    - **The save error says Supabase is not configured:** check the `SUPABASE_` values on Render.
 3. On the share page, view the source (Ctrl+U) and find `og:image`. It must start with `SITE`, not `localhost`.

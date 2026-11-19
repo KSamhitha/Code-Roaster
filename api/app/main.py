@@ -30,6 +30,9 @@ logger = logging.getLogger("roaster.api")
 MAX_CODE_CHARS = 20_000
 # ESLint is a Node process per file; cap how many run at once for a repo roast.
 MAX_PARALLEL_LINTS = 4
+# Mirrors PASTE_TIMEOUT_MS / REPO_TIMEOUT_MS in web/app/page.tsx (startup warns if a deadline isn't below).
+BROWSER_TIMEOUT_SECONDS = 180
+BROWSER_REPO_TIMEOUT_SECONDS = 240
 
 DEFAULT_ALLOWED_ORIGINS = "http://localhost:3000"
 
@@ -81,7 +84,7 @@ def check_startup_config() -> None:
         )
     logger.info(
         "startup model=%s daily_budget_usd=%.2f roast_limit=%d/h repo_limit=%d/h trust_proxy=%s "
-        "proxy_hops=%d allowed_origins=%s admin_stats=%s",
+        "proxy_hops=%d allowed_origins=%s admin_stats=%s deadline_s=%.0f repo_deadline_s=%.0f sdk_retries=%d",
         llm.get_model(),
         usage.daily_budget_usd(),
         ratelimit.roast_limiter.limit,
@@ -90,7 +93,17 @@ def check_startup_config() -> None:
         ratelimit.trusted_proxy_hops(),
         ",".join(ALLOWED_ORIGINS) or "(none)",
         "on" if os.environ.get("ADMIN_TOKEN", "").strip() else "off",
+        llm.roast_deadline_seconds(),
+        llm.repo_roast_deadline_seconds(),
+        llm.SDK_MAX_RETRIES,
     )
+    # The page gives up after 180s (paste) / 240s (repo); past that the user never sees our 504.
+    for name, deadline, browser in (
+        ("ROAST_DEADLINE_SECONDS", llm.roast_deadline_seconds(), BROWSER_TIMEOUT_SECONDS),
+        ("REPO_ROAST_DEADLINE_SECONDS", llm.repo_roast_deadline_seconds(), BROWSER_REPO_TIMEOUT_SECONDS),
+    ):
+        if deadline >= browser:
+            logger.warning("%s=%.0f is not below the browser's %ds timeout; users will see a generic error", name, deadline, browser)
 
 
 @asynccontextmanager
@@ -311,6 +324,8 @@ def stats(request: Request) -> dict:
     responses={502: {"description": '{"error": "..."}'}, 429: {"description": "Rate limited"}},
 )
 async def roast(req: RoastRequest) -> RoastResponse | JSONResponse:
+    # The clock starts now: linting and every Claude call share this one deadline.
+    deadline = llm.deadline_after(llm.roast_deadline_seconds())
     if len(req.code) > MAX_CODE_CHARS:
         raise HTTPException(status_code=413, detail=f"Code is too long (max {MAX_CODE_CHARS:,} characters).")
     if req.save and (refusal := _save_unavailable()):
@@ -321,7 +336,7 @@ async def roast(req: RoastRequest) -> RoastResponse | JSONResponse:
     facts = compute_facts(req.code, req.language)
     prompt = build_roast_prompt(code=req.code, language=req.language, level=req.level, lint=lint, facts=facts)
     try:
-        result = await llm.roast(prompt, req.level)
+        result = await llm.roast(prompt, req.level, deadline)
     except llm.LLMError as e:
         return JSONResponse(status_code=e.status_code, content={"error": e.message})
     output, verification = verify(result.output, lint.findings, facts.line_count)
@@ -362,6 +377,8 @@ async def roast(req: RoastRequest) -> RoastResponse | JSONResponse:
 
 @app.post("/roast-repo", response_model=RepoRoastResponse, dependencies=[Depends(repo_guard)])
 async def roast_repo(req: RepoRoastRequest) -> RepoRoastResponse | JSONResponse:
+    # The clock starts now: GitHub, linting and every Claude call share this one deadline.
+    deadline = llm.deadline_after(llm.repo_roast_deadline_seconds())
     # Parse only: the user's URL is never fetched. All GitHub URLs are built from owner/repo.
     try:
         ref = github.parse_repo_url(req.repo_url)
@@ -391,7 +408,7 @@ async def roast_repo(req: RepoRoastRequest) -> RepoRoastResponse | JSONResponse:
         repo=ref.full_name, branch=snapshot.branch, level=req.level, files=prompt_files
     )
     try:
-        result = await llm.roast(prompt, req.level)
+        result = await llm.roast(prompt, req.level, deadline)
     except llm.LLMError as e:
         return JSONResponse(status_code=e.status_code, content={"error": e.message})
 

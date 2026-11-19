@@ -65,6 +65,7 @@ The API is public and every roast costs money (about $0.02 for a paste roast and
 - **Rate limits per client IP:** 10 roasts and 3 repo roasts per hour, over a sliding window. Over the limit, the API returns `429 {"error": "... Try again in 12 minutes."}` with a `Retry-After` header, and the page shows that message. Behind Render's proxy the IP comes from `X-Forwarded-For`, but only when `TRUST_PROXY=true`, and it's read from the right (the entry the proxy added), so a forged first entry doesn't bypass the limit.
 - **Daily budget:** `DAILY_BUDGET_USD` (default $1.00 per UTC day) counts the cost of every Claude call, retries included. Once it's reached, roasts return `503 {"error": "Daily roast budget used up, try again tomorrow."}` before Claude is called. A warning is logged at 80%. An in-flight roast can go slightly over.
 - **Admin stats:** `GET /stats` with `Authorization: Bearer <ADMIN_TOKEN>` shows roasts and cost today against the budget, average cost and latency, retries, verification drops by reason, rate-limit rejections and fallback-served roasts since the process started. Without `ADMIN_TOKEN` it's a 404; a wrong token gets a 401.
+- **Deadlines:** each request has an overall time limit (`ROAST_DEADLINE_SECONDS`, default 150s for `/roast`; `REPO_ROAST_DEADLINE_SECONDS`, default 210s for `/roast-repo`), below the page's own 180s / 240s timeouts. No Claude call or retry starts within 15s of the deadline. The SDK retries at most once, and only when that retry fits. Past the deadline the API returns `504 {"error": "The roast took too long, please try again."}`. A call that times out returns no usage, so it's charged to the daily budget at a worst-case estimate (the full prompt plus 16,000 output tokens, about $0.17 on Sonnet 5.5, or twice that if the SDK retry may also have run) and counted as `llm_timeouts` in `/stats`.
 - **CORS:** only the origins in `ALLOWED_ORIGINS` (exact URLs, never `*`).
 
 **Limits are per instance and in memory.** They reset whenever the API restarts (a redeploy, or Render's free plan waking from sleep), and they would not be shared across several instances (that would need a shared store such as Redis). Set a monthly spend limit in the Anthropic Console as the hard cap.
@@ -164,7 +165,7 @@ docker run --rm code-roaster-api:test
 cd api; pytest
 ```
 
-The tests (200) mock Claude, GitHub and Supabase, so they need no keys and make no network calls.
+The tests (217) mock Claude, GitHub and Supabase, so they need no keys and make no network calls.
 
 Live eval run (real Claude calls, about $0.15; needs the API running with `docker compose up --build -d`):
 
@@ -181,7 +182,7 @@ The run makes 7 roasts, so a second run within an hour hits the rate limit. For 
 - `POST /roast-repo` takes `{"repo_url": str, "level": ..., "save": bool}` and returns the same fields plus the files roasted and skip counts by reason. Each issue has a `file`. Bad URLs get a 400, private or missing repos a 404, and a GitHub rate limit a 503.
 - `GET /roasts/{id}` returns a saved roast: 404 if it doesn't exist, 400 if the id isn't a valid UUID.
 - `GET /stats` (admin only) returns usage and cost counters. See [Limits and cost controls](#limits-and-cost-controls).
-- Both roast endpoints return 429 (with `Retry-After`) over the rate limit, and 503 once the daily budget is used up.
+- Both roast endpoints return 429 (with `Retry-After`) over the rate limit, 503 once the daily budget is used up, and 504 if the request runs past its deadline.
 
 Every error response is `{"error": "<message>"}`.
 
