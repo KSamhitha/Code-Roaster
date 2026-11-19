@@ -55,4 +55,7 @@ CMD ["python", "-m", "pytest", "-v", "-p", "no:cacheprovider"]
 # --- Stage 4: runtime (default target) ----------------------------------------------------
 FROM base AS runtime
 EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Render (and most hosts) set $PORT; locally it's unset, so 8000. `exec` lets uvicorn receive
+# SIGTERM directly for a clean shutdown. --no-proxy-headers: X-Forwarded-For is handled only by
+# app/ratelimit.py (and only when TRUST_PROXY=true), never rewritten by uvicorn first.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port \"${PORT:-8000}\" --no-proxy-headers"]

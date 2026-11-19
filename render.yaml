@@ -1,0 +1,60 @@
+# Render Blueprint for the API. In Render: New > Blueprint > pick this repo. See DEPLOY.md.
+# Variables marked `sync: false` are secrets or deploy-specific: Render asks for them when the
+# Blueprint is first created, and you can change them later in the service's Environment tab.
+services:
+  - type: web
+    name: code-roaster-api
+    runtime: docker
+    # Built from the repo root because the image also needs /prompts (same as locally).
+    # The runtime stage is the Dockerfile's last stage, so no build target is needed.
+    dockerfilePath: ./api/Dockerfile
+    dockerContext: .
+    # Free instances sleep after ~15 minutes idle; the first request after that takes about a
+    # minute, and the in-memory rate limits, budget and /stats reset when it wakes.
+    plan: free
+    healthCheckPath: /health
+    # Render sets PORT itself (10000 by default); the container listens on $PORT.
+    envVars:
+      # --- Secrets / per-deploy values: enter in the dashboard ---
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: ADMIN_TOKEN
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SECRET_KEY
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      # Your Vercel URL, e.g. https://code-roaster.vercel.app (exact, no trailing slash, no "*").
+      # Until Vercel is deployed, enter http://localhost:3000.
+      - key: ALLOWED_ORIGINS
+        sync: false
+
+      # --- Settings ---
+      - key: ROAST_MODEL
+        value: claude-sonnet-5-5
+      - key: DAILY_BUDGET_USD
+        value: "1.00"
+      - key: ROAST_LIMIT_PER_HOUR
+        value: "10"
+      - key: REPO_ROAST_LIMIT_PER_HOUR
+        value: "3"
+      # Render's proxy sets X-Forwarded-For, so trust it (read from the right).
+      - key: TRUST_PROXY
+        value: "true"
+      # Check this once after deploying (DEPLOY.md step 6).
+      - key: TRUSTED_PROXY_HOPS
+        value: "1"
+      - key: LOG_LEVEL
+        value: INFO
+
+      # --- Timeouts (seconds) ---
+      - key: LLM_TIMEOUT_SECONDS
+        value: "90"
+      - key: LINT_TIMEOUT_SECONDS
+        value: "15"
+      - key: GITHUB_TIMEOUT_SECONDS
+        value: "10"
+      - key: SUPABASE_TIMEOUT_SECONDS
+        value: "10"

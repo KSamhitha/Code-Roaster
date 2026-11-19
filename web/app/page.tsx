@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { DroppedNote, IssuesList, RoastedFiles, ScoreCard } from "./components/roast-view";
 import { API_URL } from "./lib/api";
+import { shareUrl } from "./lib/site";
 import type { Language, Level, RepoRoastResult, RoastResult } from "./lib/types";
 
 const LINTER_NAMES: Record<string, string> = { eslint: "ESLint", ruff: "Ruff" };
@@ -256,7 +257,7 @@ function ShareLink({ id, error }: { id: string | null; error: string | null }) {
   if (!id) {
     return <p className="text-sm text-amber-700 dark:text-amber-400">{error ?? "The share link could not be created."}</p>;
   }
-  const url = `${window.location.origin}/r/${id}`;
+  const url = shareUrl(id);
 
   async function copy() {
     try {
