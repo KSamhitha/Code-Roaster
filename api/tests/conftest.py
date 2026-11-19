@@ -48,6 +48,19 @@ def no_real_supabase(monkeypatch):
     monkeypatch.setattr(storage, "make_client", blocked)
 
 
+@pytest.fixture(autouse=True)
+def fresh_protection_state(monkeypatch):
+    """Rate limits, the daily budget and /stats counters are process-wide; start each test clean
+    and ignore any protection settings in api/.env."""
+    from app import ratelimit, usage
+
+    for name in ("TRUST_PROXY", "TRUSTED_PROXY_HOPS", "DAILY_BUDGET_USD", "ADMIN_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    ratelimit.roast_limiter.reset()
+    ratelimit.repo_limiter.reset()
+    usage.tracker.reset()
+
+
 @pytest.fixture
 def case():
     def read(name: str) -> str:

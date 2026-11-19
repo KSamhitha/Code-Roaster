@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import anthropic
 from pydantic import ValidationError
 
+from app import usage as usage_module
 from app.schemas import ROAST_TOOL, ROAST_TOOL_NAME, RoastOutput
 
 logger = logging.getLogger("roaster.llm")
@@ -61,6 +62,17 @@ def estimate_cost(model: str, input_tokens: int, output_tokens: int) -> float | 
     if price is None:
         return None
     return (input_tokens * price[0] + output_tokens * price[1]) / 1_000_000
+
+
+def budget_cost(model: str, input_tokens: int, output_tokens: int) -> float:
+    """Cost charged to the daily budget. An unpriced model is charged at the highest known
+    prices, so the cap still holds (over-counting is safer than not counting)."""
+    cost = estimate_cost(model, input_tokens, output_tokens)
+    if cost is not None:
+        return cost
+    max_in = max(p[0] for p in PRICING.values())
+    max_out = max(p[1] for p in PRICING.values())
+    return (input_tokens * max_in + output_tokens * max_out) / 1_000_000
 
 
 _client: anthropic.AsyncAnthropic | None = None
@@ -230,6 +242,11 @@ async def _send(client, model: str, messages: list[dict], attempt: int):
 
     usage = response.usage
     cost = estimate_cost(response.model, usage.input_tokens, usage.output_tokens)
+    # Every call counts toward the daily budget, including retries whose output was rejected.
+    usage_tracker = usage_module.tracker
+    usage_tracker.record_llm_call(budget_cost(response.model, usage.input_tokens, usage.output_tokens), attempt)
+    if cost is None:
+        usage_tracker.record_unpriced_call()
     logger.info(
         "llm_call requested_model=%s model=%s served_by_fallback=%s tokens_in=%d tokens_out=%d "
         "cost_usd=%s latency_ms=%.0f stop=%s attempt=%d request_id=%s",

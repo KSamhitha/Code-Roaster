@@ -1,10 +1,13 @@
 import asyncio
+import hmac
 import logging
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -14,7 +17,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 load_dotenv()
 
-from app import github, llm, storage  # noqa: E402  (after load_dotenv so env vars are visible)
+from app import github, llm, ratelimit, storage, usage  # noqa: E402  (after load_dotenv so env vars are visible)
 from app.facts import CodeFacts, compute_facts  # noqa: E402
 from app.linters import Finding, LintResult, run_linters  # noqa: E402
 from app.prompts import PromptFile, build_repo_prompt, build_roast_prompt  # noqa: E402
@@ -28,15 +31,76 @@ MAX_CODE_CHARS = 20_000
 # ESLint is a Node process per file; cap how many run at once for a repo roast.
 MAX_PARALLEL_LINTS = 4
 
-app = FastAPI(title="Code Roaster API")
+DEFAULT_ALLOWED_ORIGINS = "http://localhost:3000"
 
-cors_origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "http://localhost:3000").split(",") if o.strip()]
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=cors_origins,
-    allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
-)
+
+def parse_allowed_origins(raw: str | None) -> list[str]:
+    """Comma-separated exact origins. Wildcards are never allowed: every roast costs money, so
+    only our own site may call the API from a browser."""
+    origins = []
+    for origin in (raw if raw is not None else DEFAULT_ALLOWED_ORIGINS).split(","):
+        # Browsers send Origin without a trailing slash, so a pasted "https://x.vercel.app/" would never match.
+        origin = origin.strip().rstrip("/")
+        if not origin:
+            continue
+        if "*" in origin:
+            logger.error("ALLOWED_ORIGINS: ignoring %r (wildcards are not allowed; list exact origins)", origin)
+            continue
+        origins.append(origin)
+    return origins
+
+
+def configure_cors(target: FastAPI, origins: list[str]) -> None:
+    target.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type"],
+        # Lets the page read Retry-After on a 429 (the message also says when to try again).
+        expose_headers=["Retry-After"],
+    )
+
+
+if os.environ.get("CORS_ORIGINS") and "ALLOWED_ORIGINS" not in os.environ:
+    logger.warning("CORS_ORIGINS was renamed to ALLOWED_ORIGINS and is ignored; using %s.", DEFAULT_ALLOWED_ORIGINS)
+ALLOWED_ORIGINS = parse_allowed_origins(os.environ.get("ALLOWED_ORIGINS"))
+
+
+def check_startup_config() -> None:
+    """Fail fast without the Claude key: a deploy without it should fail, not serve 500s."""
+    if not os.environ.get("ANTHROPIC_API_KEY", "").strip():
+        logger.critical(
+            "ANTHROPIC_API_KEY is not set. The API can't roast without it: set it (on Render, in the "
+            "service's Environment tab; locally, in api/.env) and restart."
+        )
+        raise RuntimeError("ANTHROPIC_API_KEY is not set")
+    if not storage.is_configured():
+        logger.warning(
+            "Supabase is not configured (SUPABASE_URL / SUPABASE_SECRET_KEY): share links are disabled. "
+            "Roasting still works."
+        )
+    logger.info(
+        "startup model=%s daily_budget_usd=%.2f roast_limit=%d/h repo_limit=%d/h trust_proxy=%s "
+        "proxy_hops=%d allowed_origins=%s admin_stats=%s",
+        llm.get_model(),
+        usage.daily_budget_usd(),
+        ratelimit.roast_limiter.limit,
+        ratelimit.repo_limiter.limit,
+        ratelimit.trust_proxy(),
+        ratelimit.trusted_proxy_hops(),
+        ",".join(ALLOWED_ORIGINS) or "(none)",
+        "on" if os.environ.get("ADMIN_TOKEN", "").strip() else "off",
+    )
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    check_startup_config()  # raising here makes uvicorn exit before serving
+    yield
+
+
+app = FastAPI(title="Code Roaster API", lifespan=lifespan)
+configure_cors(app, ALLOWED_ORIGINS)
 
 
 # Every error response is {"error": "<message>"}, including FastAPI's own (HTTPException,
@@ -183,12 +247,69 @@ async def _save(row: dict) -> tuple[str | None, str | None]:
         return None, f"The roast worked, but saving it failed: {e.message}"
 
 
+def _guard(endpoint: str, limiter: ratelimit.RateLimiter, what: str):
+    """Runs before the request is handled: daily budget first (503), then the per-IP limit (429).
+    Both are checked before any linting or Claude call."""
+
+    async def check(request: Request) -> None:
+        if usage.tracker.budget_exhausted():
+            usage.tracker.record_budget_rejection()
+            raise HTTPException(status_code=503, detail=usage.BUDGET_EXHAUSTED)
+        wait = limiter.hit(ratelimit.client_ip(request))
+        if wait is not None:
+            usage.tracker.record_rate_limited(endpoint)
+            retry_after = ratelimit.retry_after_seconds(wait)
+            logger.info("rate_limited endpoint=%s retry_after_s=%d", endpoint, retry_after)
+            raise HTTPException(
+                status_code=429,
+                detail=ratelimit.limit_message(limiter.limit, what, retry_after),
+                headers={"Retry-After": str(retry_after)},
+            )
+
+    return check
+
+
+roast_guard = _guard("roast", ratelimit.roast_limiter, "roasts")
+repo_guard = _guard("roast_repo", ratelimit.repo_limiter, "repo roasts")
+
+
+def _record_roast(endpoint: str, result: llm.RoastResult, verification: Verification) -> None:
+    usage.tracker.record_roast(
+        endpoint,
+        cost_usd=result.cost_usd,
+        latency_ms=result.latency_ms,
+        served_by_fallback=result.served_by_fallback,
+        verification=verification,
+    )
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/roast", response_model=RoastResponse, responses={502: {"description": '{"error": "..."}'}})
+@app.get("/stats", include_in_schema=False)
+def stats(request: Request) -> dict:
+    expected = os.environ.get("ADMIN_TOKEN", "").strip()
+    if not expected:
+        # Same response as an unknown route: with no token configured, /stats doesn't exist.
+        raise HTTPException(status_code=404, detail="Not Found")
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    # compare_digest takes the same time wherever the first difference is, so response timing
+    # doesn't reveal how much of a guessed token was right.
+    if scheme.lower() != "bearer" or not hmac.compare_digest(token.strip().encode(), expected.encode()):
+        raise HTTPException(
+            status_code=401, detail="Missing or wrong admin token.", headers={"WWW-Authenticate": "Bearer"}
+        )
+    return usage.tracker.snapshot()
+
+
+@app.post(
+    "/roast",
+    response_model=RoastResponse,
+    dependencies=[Depends(roast_guard)],
+    responses={502: {"description": '{"error": "..."}'}, 429: {"description": "Rate limited"}},
+)
 async def roast(req: RoastRequest) -> RoastResponse | JSONResponse:
     if len(req.code) > MAX_CODE_CHARS:
         raise HTTPException(status_code=413, detail=f"Code is too long (max {MAX_CODE_CHARS:,} characters).")
@@ -204,6 +325,7 @@ async def roast(req: RoastRequest) -> RoastResponse | JSONResponse:
     except llm.LLMError as e:
         return JSONResponse(status_code=e.status_code, content={"error": e.message})
     output, verification = verify(result.output, lint.findings, facts.line_count)
+    _record_roast("roast", result, verification)
     roast_id = save_error = None
     if req.save:
         roast_id, save_error = await _save(
@@ -238,7 +360,7 @@ async def roast(req: RoastRequest) -> RoastResponse | JSONResponse:
     )
 
 
-@app.post("/roast-repo", response_model=RepoRoastResponse)
+@app.post("/roast-repo", response_model=RepoRoastResponse, dependencies=[Depends(repo_guard)])
 async def roast_repo(req: RepoRoastRequest) -> RepoRoastResponse | JSONResponse:
     # Parse only: the user's URL is never fetched. All GitHub URLs are built from owner/repo.
     try:
@@ -276,6 +398,7 @@ async def roast_repo(req: RepoRoastRequest) -> RepoRoastResponse | JSONResponse:
     output, verification = verify_repo(
         result.output, {f.path: FileContext(f.lint.findings, f.facts.line_count) for f in prompt_files}
     )
+    _record_roast("roast_repo", result, verification)
     roast_id = save_error = None
     if req.save:
         roast_id, save_error = await _save(
