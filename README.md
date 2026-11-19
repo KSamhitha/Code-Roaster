@@ -2,6 +2,8 @@
 
 Roasts your code or a whole GitHub repo, gives it a "Code Crimes" score from 0 (spotless) to 10 (crime scene), then gives real fixes. Every claim is grounded and checked: ESLint and Ruff findings, code facts computed by the API, and a verification step that removes anything the model can't back up. Roasts can be shared with a link and a preview image, but only if you opt in.
 
+Live demo: (link coming)
+
 ## Why grounding matters: same code, before and after
 
 The test file [`buggy_get_user.js`](evals/cases/buggy_get_user.js) has two real bugs: an off-by-one that makes every call crash, and a missing `return`.
@@ -56,6 +58,17 @@ Roasts are **not saved by default**, because people may paste private code. Tick
 
 Storage is a Supabase Postgres table with Row Level Security on and no public policies. Only the API's server-side secret key can read or insert rows, and it has no delete permission. The public read endpoint doesn't return token or cost data.
 
+## Limits and cost controls
+
+The API is public and every roast costs money (about $0.02 for a paste roast and $0.03 for a repo roast), so it protects itself:
+
+- **Rate limits per client IP:** 10 roasts and 3 repo roasts per hour, over a sliding window. Over the limit, the API returns `429 {"error": "... Try again in 12 minutes."}` with a `Retry-After` header, and the page shows that message. Behind Render's proxy the IP comes from `X-Forwarded-For`, but only when `TRUST_PROXY=true`, and it's read from the right (the entry the proxy added), so a forged first entry doesn't bypass the limit.
+- **Daily budget:** `DAILY_BUDGET_USD` (default $1.00 per UTC day) counts the cost of every Claude call, retries included. Once it's reached, roasts return `503 {"error": "Daily roast budget used up, try again tomorrow."}` before Claude is called. A warning is logged at 80%. An in-flight roast can go slightly over.
+- **Admin stats:** `GET /stats` with `Authorization: Bearer <ADMIN_TOKEN>` shows roasts and cost today against the budget, average cost and latency, retries, verification drops by reason, rate-limit rejections and fallback-served roasts since the process started. Without `ADMIN_TOKEN` it's a 404; a wrong token gets a 401.
+- **CORS:** only the origins in `ALLOWED_ORIGINS` (exact URLs, never `*`).
+
+**Limits are per instance and in memory.** They reset whenever the API restarts (a redeploy, or Render's free plan waking from sleep), and they would not be shared across several instances (that would need a shared store such as Redis). Set a monthly spend limit in the Anthropic Console as the hard cap.
+
 ## Eval results
 
 7 hand-written test cases, including 4 prompt-injection attempts, run against the live API ([full results](evals/results/day3.md), [expected answers](evals/cases/README.md)):
@@ -96,6 +109,13 @@ Copy `api/.env.example` to `api/.env` and fill in:
 | `SUPABASE_URL` | Only for share links | Your project URL, e.g. `https://xxxx.supabase.co` (without `/rest/v1/`) |
 | `SUPABASE_SECRET_KEY` | Only for share links | The server-side `sb_secret_...` key. Never put it in `web/` |
 | `GITHUB_TOKEN` | No | Fine-grained token with public-repo read-only access; raises GitHub's rate limit |
+| `ALLOWED_ORIGINS` | No | Browser origins allowed to call the API, comma-separated. Defaults to `http://localhost:3000` |
+| `DAILY_BUDGET_USD` | No | Daily Claude spend cap, default `1.00` |
+| `ROAST_LIMIT_PER_HOUR` / `REPO_ROAST_LIMIT_PER_HOUR` | No | Per-IP limits, default `10` / `3` |
+| `TRUST_PROXY` / `TRUSTED_PROXY_HOPS` | No | Read the client IP from `X-Forwarded-For`. Only behind a proxy such as Render; keep `false` locally |
+| `ADMIN_TOKEN` | No | Turns on `GET /stats` |
+
+The API won't start without `ANTHROPIC_API_KEY`. Every variable is described in [`api/.env.example`](api/.env.example).
 
 For share links, run the SQL in [`supabase/migrations/`](supabase/migrations) once in the Supabase SQL editor. Without Supabase, roasting still works; saving returns a clear error.
 
@@ -144,7 +164,7 @@ docker run --rm code-roaster-api:test
 cd api; pytest
 ```
 
-The tests (172) mock Claude, GitHub and Supabase, so they need no keys and make no network calls.
+The tests (200) mock Claude, GitHub and Supabase, so they need no keys and make no network calls.
 
 Live eval run (real Claude calls, about $0.15; needs the API running with `docker compose up --build -d`):
 
@@ -152,18 +172,26 @@ Live eval run (real Claude calls, about $0.15; needs the API running with `docke
 python api/scripts/run_cases.py --out evals/results/latest.md
 ```
 
+The run makes 7 roasts, so a second run within an hour hits the rate limit. For eval runs, set a higher `ROAST_LIMIT_PER_HOUR` in `api/.env`.
+
 ## API
 
 - `GET /health` returns `{"status": "ok"}`.
 - `POST /roast` takes `{"code": str, "language": "javascript"|"typescript"|"python", "level": "mild"|"medium"|"savage", "save": bool}` and returns `roast` (max 150 words), `score` (0–10), `categories` (bugs, readability, naming, best_practices), `issues` (each with source, line, rule, failing_input, fix; only those that passed verification), `verification` (counts of dropped claims, score_inconsistent, category_inconsistent), `findings`, `linter_ok`, `facts`, `model`, `served_by_fallback` and `usage` (attempts, tokens, cost). With `save: true` it also returns an `id`. Code over 20,000 characters gets a 413.
 - `POST /roast-repo` takes `{"repo_url": str, "level": ..., "save": bool}` and returns the same fields plus the files roasted and skip counts by reason. Each issue has a `file`. Bad URLs get a 400, private or missing repos a 404, and a GitHub rate limit a 503.
 - `GET /roasts/{id}` returns a saved roast: 404 if it doesn't exist, 400 if the id isn't a valid UUID.
+- `GET /stats` (admin only) returns usage and cost counters. See [Limits and cost controls](#limits-and-cost-controls).
+- Both roast endpoints return 429 (with `Retry-After`) over the rate limit, and 503 once the daily budget is used up.
 
 Every error response is `{"error": "<message>"}`.
 
 Each LLM call logs requested model, the model that answered, served_by_fallback, tokens in/out, estimated cost (priced from the model that answered), attempt number and latency to stdout.
 
 Note: API version 2026-10-21 rejects `temperature`, and Claude Sonnet 5.5 rejects forced `tool_choice`. The roast uses a strict tool with `tool_choice: auto`, and the roast level changes tone through the prompt only.
+
+## Deploy
+
+The API runs on Render (Docker, [`render.yaml`](render.yaml)) and the web app on Vercel. The step-by-step checklist is in [`DEPLOY.md`](DEPLOY.md).
 
 ## How this was built
 
