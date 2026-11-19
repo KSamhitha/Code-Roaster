@@ -47,3 +47,15 @@
 - All API errors now use one shape, {"error": "..."}, including validation errors and unknown routes.
 - Share page shows the code with line numbers (so "Line 2" matches), and proper language names (JavaScript, not Javascript).
 - Manual checks passed: repo roast, share page in a private window, 1200x630 preview image, no rows saved when the box is unticked. 172 tests pass.
+
+
+## Day 5 (Wed 18 Nov – Thu 19 Nov): protection before going public
+- Rate limits per IP, in memory: 10 roasts and 3 repo roasts per hour; over the limit returns 429 with Retry-After and a "Slow down!" message in the UI.
+- Daily budget cap ($1.00, UTC day), checked before any linting or Claude call. A model with no known price is charged at the highest known price, so the cap still holds.
+- /stats needs an admin token (constant-time check): 404 if not configured, 401 if wrong.
+- CORS uses ALLOWED_ORIGINS; "*" is refused. The API fails fast at startup without ANTHROPIC_API_KEY.
+- Proxy IPs: Render's docs don't say how it fills X-Forwarded-For, so TRUSTED_PROXY_HOPS is configurable. If it's wrong, everyone shares one limit (stricter), never a bypass. To verify after deploy.
+- Timeout mismatch found: Claude retries could run ~9 minutes while the browser gives up at 3, spending money on roasts nobody sees. Added an overall deadline per request (150s / 210s), max one SDK retry, and timed-out calls still count toward the budget.
+- Token caps from real data: snippets used up to ~2,000 output tokens, repos up to 5,450, so MAX_TOKENS 5,000 and REPO_MAX_TOKENS 14,000 (was 16,000 for both). A cut-off response (stop_reason max_tokens) is retried and never parsed as a partial roast.
+- Tested the rate limit for free with a fake API key: exactly 10 requests accepted (each failed auth but counted), then 429 for everything after.
+- 227 tests pass. Spent so far on the whole project: $0.76.
