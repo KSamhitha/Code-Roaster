@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 import { DroppedNote, IssuesList, RoastedFiles, ScoreCard } from "./components/roast-view";
-import { API_URL } from "./lib/api";
+import { API_URL, isServerWaking, WAKING_MESSAGE } from "./lib/api";
 import { shareUrl } from "./lib/site";
 import type { Language, Level, RepoRoastResult, RoastResult } from "./lib/types";
 
@@ -13,6 +13,11 @@ const MAX_CODE_CHARS = 20_000;
 const PASTE_TIMEOUT_MS = 180_000;
 // GitHub fetches + up to 8 linter runs + one bigger LLM call.
 const REPO_TIMEOUT_MS = 240_000;
+// Free hosting (Render) puts the API to sleep when idle; it takes ~50s to wake. While waking, the
+// roast request fails, so poll /health and then send the roast once more.
+const WAKE_POLL_EVERY_MS = 5_000;
+const WAKE_GIVE_UP_AFTER_MS = 90_000;
+const HEALTH_TIMEOUT_MS = 20_000;
 // Mirrors the API's URL shape (api/app/github.py _REPO_URL) to enable the button and show the
 // hint; the API still does the full validation.
 const REPO_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(\/tree\/[A-Za-z0-9_./-]+?)?\/?$/;
@@ -22,6 +27,54 @@ const REPO_URL_HINT = "Enter a public GitHub repo URL like https://github.com/ow
 function isRepoUrl(value: string): boolean {
   const url = value.trim();
   return url.length <= MAX_REPO_URL_CHARS && REPO_URL.test(url);
+}
+
+// The API didn't answer: a network error (the host's own 502 page has no CORS headers, so it
+// surfaces as one too) or a 502/503/504 that isn't from our API.
+class ServerAsleep extends Error {}
+
+async function postRoast(path: string, body: object, timeoutMs: number): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    let res: Response;
+    try {
+      res = await fetch(`${API_URL}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+    } catch (e) {
+      throw e instanceof TypeError ? new ServerAsleep() : e;
+    }
+    const data = await res.json().catch(() => null);
+    if (isServerWaking(res.status, data)) throw new ServerAsleep();
+    if (!res.ok) {
+      // The API returns {error} for every failure; {detail} is kept for older API builds.
+      const message = data?.error ?? data?.detail;
+      throw new Error(typeof message === "string" ? message : `Request failed (${res.status}).`);
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// True once GET /health answers, false if it still hasn't after WAKE_GIVE_UP_AFTER_MS.
+async function waitForApi(): Promise<boolean> {
+  const deadline = Date.now() + WAKE_GIVE_UP_AFTER_MS;
+  for (;;) {
+    const timeoutMs = Math.max(1_000, Math.min(HEALTH_TIMEOUT_MS, deadline - Date.now()));
+    try {
+      const res = await fetch(`${API_URL}/health`, { signal: AbortSignal.timeout(timeoutMs), cache: "no-store" });
+      if (res.ok) return true;
+    } catch {
+      // Still asleep (or unreachable): try again below.
+    }
+    if (Date.now() + WAKE_POLL_EVERY_MS >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, WAKE_POLL_EVERY_MS));
+  }
 }
 
 type Tab = "paste" | "repo";
@@ -37,6 +90,7 @@ export default function Home() {
   const [level, setLevel] = useState<Level>("medium");
   const [share, setShare] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [waking, setWaking] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -50,35 +104,33 @@ export default function Home() {
     setError(null);
     setOutcome(null);
     const isRepo = tab === "repo";
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), isRepo ? REPO_TIMEOUT_MS : PASTE_TIMEOUT_MS);
+    const path = isRepo ? "/roast-repo" : "/roast";
+    const timeoutMs = isRepo ? REPO_TIMEOUT_MS : PASTE_TIMEOUT_MS;
+    const body = isRepo ? { repo_url: repoUrl.trim(), level, save: share } : { code, language, level, save: share };
     try {
-      const body = isRepo
-        ? { repo_url: repoUrl.trim(), level, save: share }
-        : { code, language, level, save: share };
-      const res = await fetch(`${API_URL}${isRepo ? "/roast-repo" : "/roast"}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) {
-        // The API returns {error} for every failure; {detail} is kept for older API builds.
-        const message = data?.error ?? data?.detail;
-        throw new Error(typeof message === "string" ? message : `Request failed (${res.status}).`);
+      let data;
+      try {
+        data = await postRoast(path, body, timeoutMs);
+      } catch (e) {
+        if (!(e instanceof ServerAsleep)) throw e;
+        setWaking(true);
+        if (!(await waitForApi())) throw e;
+        setWaking(false);
+        data = await postRoast(path, body, timeoutMs); // the one automatic retry
       }
-      setOutcome(isRepo ? { kind: "repo", data } : { kind: "paste", data });
+      setOutcome(isRepo ? { kind: "repo", data: data as RepoRoastResult } : { kind: "paste", data: data as RoastResult });
     } catch (e) {
-      if (e instanceof DOMException && e.name === "AbortError") {
+      if (e instanceof ServerAsleep) {
+        setError(
+          `Couldn't reach the server at ${API_URL}. It may still be waking up (free hosting sleeps when idle): try again in a minute.`,
+        );
+      } else if (e instanceof DOMException && e.name === "AbortError") {
         setError("The roast took too long. Try again.");
-      } else if (e instanceof TypeError) {
-        setError(`Could not reach the API at ${API_URL}. Is it running?`);
       } else {
         setError(e instanceof Error ? e.message : "Something went wrong.");
       }
     } finally {
-      clearTimeout(timer);
+      setWaking(false);
       setLoading(false);
     }
   }
@@ -215,7 +267,7 @@ export default function Home() {
       >
         {loading && (
           <p className="animate-pulse opacity-70">
-            {tab === "repo" ? "Cloning the evidence…" : "Preheating the oven…"}
+            {waking ? WAKING_MESSAGE : tab === "repo" ? "Cloning the evidence…" : "Preheating the oven…"}
           </p>
         )}
         {error && <p className="text-red-600">{error}</p>}

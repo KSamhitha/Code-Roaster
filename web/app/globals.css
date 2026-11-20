@@ -24,3 +24,19 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+/* Share page code block (components/saved-roast.tsx). Line numbers are drawn by ::before, so a copy
+   never includes them, and each line break is a real "\n" in the text, so copies keep them. */
+.code-lines {
+  counter-reset: line;
+}
+.code-lines > .line::before {
+  counter-increment: line;
+  content: counter(line);
+  display: inline-block;
+  width: var(--gutter, 2ch);
+  margin-right: 1rem;
+  text-align: right;
+  opacity: 0.4;
+  user-select: none;
+}
