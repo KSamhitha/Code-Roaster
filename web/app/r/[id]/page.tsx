@@ -1,14 +1,22 @@
 import type { Metadata } from "next";
-import { Suspense } from "react";
+import { cache, Suspense } from "react";
 
 import { RoastNotFound, RoastYourOwn, SavedRoastView } from "../../components/saved-roast";
 import { getSavedRoast } from "../../lib/api";
+import { fallbackMetadata, roastMetadata } from "./share-metadata";
 import { WakingRoast } from "./waking-roast";
 
-export const metadata: Metadata = {
-  title: "A Code Roaster roast",
-  description: "Code Crimes score, roast and real fixes, grounded in static analysis.",
-};
+// One API lookup per request, shared by generateMetadata and the page (so a sleeping API is only
+// waited on once).
+const lookupRoast = cache((id: string) => getSavedRoast(id));
+
+// Streams in with the page (it already waits on the API inside <Suspense>); link-preview bots get
+// it in <head>. Missing or unreachable roasts get the generic preview.
+export async function generateMetadata({ params }: PageProps<"/r/[id]">): Promise<Metadata> {
+  const { id } = await params;
+  const lookup = await lookupRoast(id);
+  return lookup.status === "ok" ? roastMetadata(lookup.roast) : fallbackMetadata;
+}
 
 // The fetch depends on the id and isn't cached, so it streams inside <Suspense> (Cache Components).
 // opengraph-image.tsx in this folder adds the og:image tags automatically.
@@ -31,7 +39,7 @@ export default function SharedRoastPage({ params }: PageProps<"/r/[id]">) {
 
 async function SharedRoast({ params }: { params: PageProps<"/r/[id]">["params"] }) {
   const { id } = await params;
-  const lookup = await getSavedRoast(id);
+  const lookup = await lookupRoast(id);
 
   switch (lookup.status) {
     case "ok":
