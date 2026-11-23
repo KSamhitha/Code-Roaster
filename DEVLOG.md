@@ -59,3 +59,13 @@
 - Token caps from real data: snippets used up to ~2,000 output tokens, repos up to 5,450, so MAX_TOKENS 5,000 and REPO_MAX_TOKENS 14,000 (was 16,000 for both). A cut-off response (stop_reason max_tokens) is retried and never parsed as a partial roast.
 - Tested the rate limit for free with a fake API key: exactly 10 requests accepted (each failed auth but counted), then 429 for everything after.
 - 227 tests pass. Spent so far on the whole project: $0.76.
+
+
+## Day 5, part 2 (Thu 19 Nov – Mon 23 Nov): deployed
+- Live: API on Render (Docker, free plan, deployed from render.yaml as a Blueprint), web app on Vercel (Hobby team, root directory web), storage on Supabase.
+- Vercel gotchas: creating a new team only offered Pro, so I used the existing Hobby team. It detected both apps; imported only web. NEXT_PUBLIC_ variables were first saved as "Secret" and had to be re-added as "Config". The default domain was taken, so the site is code-roaster-eta.vercel.app, and NEXT_PUBLIC_SITE_URL had to match it.
+- Render's free plan sleeps after ~15 minutes idle and takes ~50s to wake, so share links failed after the page's 10s timeout. Fixed in the web app: a "waking up" message with retries, one automatic retry on the main page, and a quick generic preview image that isn't cached. Tested against a fake sleeping API (web/scripts/mock-api.mjs). Also added a cron-job.org ping to /health every 10 minutes to keep it awake (costs nothing; /health doesn't call Claude).
+- Preview cards: titles now include the score ("Code Crimes: 8/10 · Code Roaster"), with a description and og:site_name. opengraph.xyz: 0 errors.
+- Security: added 2FA on GitHub, Vercel, Render and Google (for Claude). Accidentally pasted the admin token into a command, so I rotated it on Render; the old one no longer works.
+- Proxy check: Render's X-Forwarded-For puts the client IP right-most, so TRUSTED_PROXY_HOPS=1 is correct; each visitor gets their own rate-limit count.
+- /stats works with the admin token and returns 401 without it.

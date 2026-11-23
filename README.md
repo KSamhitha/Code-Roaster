@@ -2,7 +2,7 @@
 
 Roasts your code or a whole GitHub repo, gives it a "Code Crimes" score from 0 (spotless) to 10 (crime scene), then gives real fixes. Every claim is grounded and checked: ESLint and Ruff findings, code facts computed by the API, and a verification step that removes anything the model can't back up. Roasts can be shared with a link and a preview image, but only if you opt in.
 
-Live demo: (link coming)
+**Live demo:** [code-roaster-eta.vercel.app](https://code-roaster-eta.vercel.app) · [Example roast](https://code-roaster-eta.vercel.app/r/855ff677-2178-4dcb-81f0-0e034c3dbd96)
 
 ## Why grounding matters: same code, before and after
 
