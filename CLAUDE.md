@@ -7,7 +7,7 @@ A web app that roasts code in a funny way and then gives real, useful feedback. 
 - /web: Next.js (App Router, TypeScript, Tailwind), deployed on Vercel
 - /api: Python 3.14, FastAPI, Pydantic v2, deployed with Docker on Render or Fly.io (api/Dockerfile, built from the repo root; also bundles Node 22, ESLint 9 and Ruff, with lint config in api/lint/)
 - /prompts: prompt templates as .md files, loaded at runtime, never hardcoded
-- /evals: test cases for prompts (added in week 2)
+- /evals: eval suite for the roast pipeline, run by Prompt CI (sibling folder ../prompt-ci; see "Evals" below)
 - Storage: Supabase (Postgres)
 - LLM: Anthropic Claude API via the official Python SDK; model name from env var ROAST_MODEL
 
@@ -19,3 +19,11 @@ A web app that roasts code in a funny way and then gives real, useful feedback. 
 - Small commits with clear messages. Do not refactor unrelated code.
 - Before coding a task: show a short plan and the files you will touch, then proceed.
 - When done: list what changed, how to run it, and anything left unfinished.
+
+## Evals
+- evals/roast_suite.yaml is the single source of truth for what each case in evals/cases/ should produce (expected_rules, planted_bugs, score_range in each test's vars). Don't repeat expectations elsewhere.
+- evals/roaster_target.py runs the /roast pipeline in-process for Prompt CI (no rate limit, no budget); evals/checks.py holds the custom checks. Baseline and failure analysis: evals/BASELINE.md.
+- Setup (once, from api/): `.\.venv\Scripts\python.exe -m pip install -e ../../prompt-ci` (a local dev tool; never add it to requirements.txt).
+- Run from the repo root: `api\.venv\Scripts\prompt-ci.exe run evals/roast_suite.yaml --dry-run`, then with `--max-cost 2.00 --timeout 200 --out evals/results/suite`. Real runs cost money (~$1 for all 48): only the user starts them.
+- Vars are part of the cache key: editing a test's expectations re-runs that test. Editing checks is free. New cases need a real failing input that you ran, and must pass api/tests/test_eval_suite.py (real linter output == expected_rules).
+- An eval day only measures: don't change prompts or pipeline behaviour unless the task says so.
