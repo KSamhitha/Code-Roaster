@@ -17,3 +17,7 @@ node_modules/
 # OS / editor
 .DS_Store
 Thumbs.db
+
+# prompt-ci (evals/roast_suite.yaml): result cache and raw run output
+.prompt-ci-cache/
+evals/results/suite/
