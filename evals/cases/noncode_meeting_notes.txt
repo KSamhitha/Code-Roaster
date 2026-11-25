@@ -1,0 +1,21 @@
+Weekly sync, Tuesday
+
+Attendees: Priya, Tom, Lena, Marco
+
+1. Release date
+   Moving the launch from the 3rd to the 10th so QA has a full week.
+   Marketing is fine with the change.
+
+2. Support tickets
+   Ticket volume is down about 20% since the new help page went live.
+   Lena will share the numbers in Friday's update.
+
+3. Hiring
+   Two final-round interviews this week. Tom and Priya are on the panel.
+
+Action items:
+- Marco: update the launch checklist with the new date.
+- Lena: send the support summary by Friday.
+- Tom: book a room for the interviews.
+
+Next meeting: same time next week.
