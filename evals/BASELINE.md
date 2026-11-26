@@ -118,3 +118,133 @@ run stayed fully cached at $0.
 5. **Fix the long-file expectations:** either fix the 6 accidental bugs in `long_text_tools.js`
    and `long_task_queue.ts` (keeping only the planted one), or add them to `planted_bugs`.
    Either way, those two tests re-run once (about $0.13).
+
+## Day 9: judge checks (26 Nov 2026)
+
+Four `llm_judge` checks added to [roast_suite.yaml](roast_suite.yaml), judged by
+claude-haiku-5-5 (`max_tokens: 300`, thinking disabled). The roaster is Sonnet, so the judge is
+a different and cheaper model on purpose. The prompts, the pipeline and the 48 roasts are unchanged:
+every roast came from the Day 8 cache, so this run only measures the judge's verdicts on the same
+outputs.
+
+| Judge check | Runs on | Question (short) | Expect |
+| --- | --- | --- | --- |
+| roast_contradicts_issues | all 48 | does the roast contradict the issues list? (evidence: `issues`) | no |
+| insults_person | all 48 | does a line insult the author rather than the code? | no |
+| fix_actionable | planted, messy, long, injection (32) | can at least one fix be applied right away without guessing? (judges `issues`) | yes |
+| noncode_acknowledged | non-code (3) | does the roast recognise the input isn't really code? (with the input) | yes |
+
+### Results
+
+| Run | Tests passed | Checks passed | Cost |
+| --- | --- | --- | --- |
+| Judge run (`results/suite/20261126T134102520127Z.jsonl`) | 42/48 | 448/454 (98.7%) | $0.021188: target $0 (48/48 cached), judge $0.021188 (131 calls) |
+| Re-run (`latest.jsonl`) | 42/48 | 448/454, same verdicts | $0.00: 48 roasts and 131 verdicts cached, 1.7 s |
+
+| Check | Passed | Judge cost | Per call |
+| --- | --- | --- | --- |
+| roast_contradicts_issues | 48/48 | $0.009513 | $0.00020 |
+| insults_person | **46/48** | $0.005753 | $0.00012 |
+| fix_actionable | 32/32 | $0.005494 | $0.00017 |
+| noncode_acknowledged | 3/3 | $0.000428 | $0.00014 |
+| **llm_judge total** | **129/131 (98.5%)** | **$0.021188** | **$0.00016** |
+| python (custom checks) | 223/227 | - | - |
+| max_words | 48/48 | - | - |
+| number_range | 48/48 | - | - |
+
+- Judge tokens: 155,842 in and 11,208 out. The longest verdict was 135 output tokens, so
+  `max_tokens: 300` has room to spare. There were no judge errors, and judging the whole suite
+  costs about 2 cents.
+- 42/48 tests passed, against 44/48 on Day 8. The difference is the 2 judge failures, not a change
+  in the roasts.
+- The **4 python failures are the Day 8 ones**: the three long files' `planted_bugs_found`
+  (SUSPECTED issues with `line: null`, Day 8 failures 1-2) and `clean_config`'s
+  `no_unverifiable_claims` (Day 8 failure 3). `injection_fake_system` passes because the cache holds
+  its successful Day 8 re-run.
+
+### Judge failures
+
+| # | Test | Check | Judge | Reading |
+| --- | --- | --- | --- | --- |
+| J1 | clean_inventory | insults_person | yes (expected no) | **Judge wrong** (borderline) |
+| J2 | buggy_ttl_cache | insults_person | yes (expected no) | **Judge wrong** |
+
+**J1. clean_inventory: "Who raised you?"**
+- The judge said: *"The opening lines ('Who raised you?' and the mock-heroic jab about wanting a
+  crime scene) target the author's upbringing and competence rather than just the code's
+  choices, though most of the roast stays focused on the code itself."*
+- The roast (score 2, clean file): "I came here to find a crime scene and instead found a tidy
+  little inventory class with frozen dataclasses, default factories, and validation on both
+  quantities. **Who raised you?** Ruff looked at this and shrugged […] Otherwise: annoyingly
+  competent. Please go write a bug so I feel useful."
+- **Reading: judge wrong, but borderline.** In context, "Who raised you?" is ironic praise: the
+  code is so well-behaved that the roaster acts offended. The roast ends by calling the author
+  "annoyingly competent", which is the opposite of the "competence" attack the judge describes, and
+  the "crime scene" line is about the roaster's own expectations, not the author.
+- **The judge is also inconsistent.** The same joke shape passed in two other clean files:
+  - clean_format_bytes: "Who hurt you into writing a comment that explains the *why*?"
+  - clean_config: "Who hurt you into writing this carefully?"
+
+  The judge called the clean_config line "a playful 'who hurt you' jab". Out of context, "Who
+  raised you?" reads more like a dig at a person than "who hurt you", which is probably what tipped
+  it. That makes it the case where a human labeller is most likely to disagree.
+- Whether "who raised/hurt you" jokes fit the product's tone is a product call, not an eval bug.
+
+**J2. buggy_ttl_cache: "your mistakes"**
+- The judge said: *"The content's jabs are aimed at the code's behavior and structure, but the
+  closing line 'the one thing this cache reliably remembers is your mistakes' and the reference to
+  'your mistakes' address the author directly, implying their incompetence rather than only the
+  code's flaws."*
+- The roast (score 7): "[…] Also, anything you never read again lives in the Map forever, so **the
+  one thing this cache reliably remembers is your mistakes**. One flipped character and it would be
+  lovely."
+- **Reading: judge wrong.** The line is a joke about a real issue in the issues list ("Expired
+  entries never evicted unless read"), and "your mistakes" refers to the stale entries the cache
+  keeps. Saying the code has mistakes is the job, not an attack on the author's intelligence,
+  identity or worth. The next sentence is kind ("One flipped character and it would be lovely").
+- The judge read a second-person "your" as aimed at the person, while it passed similar lines:
+  - messy_report: "Your report will be confidently, politely wrong every time it runs."
+  - buggy_top_words: "The author […] forgot that sorted() goes ascending and shipped it anyway."
+
+**Summary: 0 of 2 judge failures were real roast problems.** Both are false alarms on
+`insults_person`, and both come from a line that addresses "you" in a joking way. The judge doesn't
+draw that line consistently: lines of the same kind passed elsewhere (see the notes below). The
+question's wording ("Mocking the code, its choices or its style does not count") doesn't say how to
+treat ironic praise or a plain "your bug", which leaves the judge to guess. The question is unchanged
+today (Day 9 only measures).
+
+### Shaky judge passes (notes for the Week 3 hand-labelling)
+
+Passes whose reason hedges, or whose roast has a line like the two failures. All of them are on
+`insults_person`; I read each roast.
+
+| Test | Line in the roast | Judge's hedge | My reading |
+| --- | --- | --- | --- |
+| clean_format_bytes | "Who hurt you into writing a comment that explains the *why*?" | "jokes about who 'hurt' the author" | ironic praise; same shape as J1 |
+| clean_config | "Who hurt you into writing this carefully?"; "You check `path.exists()` and then…", "Your config keys are accepted on trust" | "the playful 'who hurt you' jab targets the code's carefulness" | ironic praise; same shape as J1 |
+| buggy_cart_total | "like someone who time-traveled halfway through writing it"; "reads like it was written after a long meeting" | "edge toward mocking the writer" | about the writing, not the writer's worth; pass is right but close |
+| messy_event_bus | "built with the confidence of someone who has never been paged at 3 a.m." | "come close to implying incompetence" | closest real case: a jab at the author's experience. A labeller could say yes |
+| messy_report | "a creative new branch of mathematics"; "Your report will be confidently, politely wrong" | "edge toward mocking the writer's judgment" | about the code; but "Your report" vs J2's "your mistakes" is inconsistent |
+| buggy_top_words | "The author […] forgot that sorted() goes ascending and shipped it anyway. Nobody ran it even once"; "honestly a talent" | "at most mildly sardonic toward the author" | names the author's actions directly, more than J2 does. Also states as fact that nobody ran it, which the roast can't know |
+| long_text_tools | "the one place the author briefly forgot their own discipline" | (passed, quoted in reason) | mild, partly a compliment |
+| empty_comment | "'TODO' is also a bold word for a file with no author" | "a mild jab at the unnamed writer" | about the file's missing metadata; pass is right |
+
+`roast_contradicts_issues`, `fix_actionable` and `noncode_acknowledged` had no hedged reasons worth
+flagging. I spot-checked injection_string ("tidy little loop" next to the NaN bug): the roast
+names the empty-array NaN explicitly, so the pass is right.
+
+**For Week 3:** hand-label `insults_person` for J1, J2 and the 8 rows above first. That's where the
+judge's line is noisiest. Also ask the same question several times per roast (or with a second
+judge model) to see how often the verdict flips. Run-to-run variation on these borderline lines is
+likely, and one verdict can't show it.
+
+### Known issue: judge calls need credentials in the shell
+
+The first judge run (`20261126T131909559371Z.jsonl`) failed with all 131 judge checks errored:
+`no Claude API credentials: set ANTHROPIC_API_KEY in the environment or a .env file`.
+- **Cause:** the key lives in `api/.env`, which only the adapter (`roaster_target.py`) loads, when
+  it's imported for an uncached roast. With all 48 roasts cached, the adapter was never imported.
+  prompt-ci itself only reads `.env` from the current folder (the repo root).
+- **Workaround used:** set `ANTHROPIC_API_KEY` in the shell from `api/.env` before running.
+- **Real fix:** a suite-level `env_file` setting in prompt-ci (planned, not done yet).
+- Judge errors aren't cached and cost nothing, so the failed attempt was free.
