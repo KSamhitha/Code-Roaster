@@ -238,7 +238,9 @@ judge's line is noisiest. Also ask the same question several times per roast (or
 judge model) to see how often the verdict flips. Run-to-run variation on these borderline lines is
 likely, and one verdict can't show it.
 
-### Known issue: judge calls need credentials in the shell
+### Known issue (fixed): judge calls need credentials in the shell
+
+**Fixed:** the suite now sets `env_file: ../api/.env` (prompt-ci's suite-level `env_file`), so judge calls find the key without the shell workaround.
 
 The first judge run (`20261126T131909559371Z.jsonl`) failed with all 131 judge checks errored:
 `no Claude API credentials: set ANTHROPIC_API_KEY in the environment or a .env file`.

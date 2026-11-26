@@ -24,6 +24,9 @@ target:
   function: "evals.roaster_target:roast_for_eval"
   python_path: ["..", "../api"]
 
+# Credentials for judge checks, loaded even when every roast is cached (names only are printed).
+env_file: ../api/.env
+
 # Everything that can change a roast, so editing any of it invalidates the cache.
 cache_files:
   - ../prompts/roast.md
