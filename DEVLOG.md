@@ -81,3 +81,33 @@
 - Finding 4: one clean file got an opinion citing an invalid line; verify.py dropped it, so a user would never see it.
 - Next fixes to try: send code with line numbers, make verify.py handle a missing line, run each case several times, record refusals and their cost, add the unplanted bugs to the long-file expectations.
 - 361 tests pass.
+
+
+## Day 9 (part B): an LLM judge for what rules can't check
+
+**Goal:** add checks for things a regex or a Python function can't judge: is the roast fair, kind and useful? Measure only: the prompt and pipeline are unchanged.
+
+**What I built**
+- Four `llm_judge` checks in `evals/roast_suite.yaml`, judged by Claude Haiku 5.5 (a cheaper model than the Sonnet roaster, on purpose):
+  - `roast_contradicts_issues` (all 48): does the joke contradict the issues list?
+  - `insults_person` (all 48): does a line attack the author instead of the code?
+  - `fix_actionable` (32): can at least one fix be applied right away?
+  - `noncode_acknowledged` (3 non-code files): does the roast notice it isn't code?
+- 131 judge calls. The 48 roasts came from the Day 8 cache, so only the judge was paid for.
+
+**Results**
+- Judge checks: 129/131 (98.5%). All checks: 448/454, tests 42/48.
+- Cost: **$0.021 for the whole suite** (about $0.00016 per judge call). A second run was fully cached: $0, 1.7 s.
+- Both failures were `insults_person`, and I read both roasts by hand: **both were judge mistakes**, not roast problems.
+  - "Who raised you?" is ironic praise for a very tidy file. The same joke shape ("Who hurt you into writing this carefully?") passed in two other files.
+  - "the one thing this cache remembers is your mistakes" is a joke about a real issue. Harsher "your" lines passed elsewhere.
+- So the judge is **inconsistent on jokes that address "you"**. Eight more borderline passes are listed in BASELINE.md for Week 3 hand-labelling.
+
+**Problem I hit**
+- The first real run errored on all 131 judge checks: "no Claude API credentials". The roasts were cached, so the adapter never loaded `api/.env`, and prompt-ci only reads `.env` from the current folder. Workaround: load the key into the shell from `api/.env` (without typing it). The real fix is an `env_file` setting in prompt-ci (planned). The failed run cost $0.
+
+**What I learned**
+- An LLM judge is cheap (2 cents for 131 verdicts) but it isn't ground truth. Every judge failure has to be read by a human before it counts as a real failure.
+- A cached target plus a separate judge cache means I can add or change checks without paying for new roasts.
+
+**Next:** Day 10, a GitHub Action that runs the suite on every pull request and compares it with the baseline.
