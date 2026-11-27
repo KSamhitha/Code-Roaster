@@ -5,11 +5,16 @@ against (`prompt-ci compare`). It is committed on purpose. A test that passes he
 a new run is a **regression** and fails the `evals` job. A new `llm_judge` failure is only
 **needs review**, because CI runs compare with `--warn-only llm_judge`.
 
-The current file is the Day 9 state: 42/48 tests and 448/454 checks passed. It was made from
-the cache at $0, with prompts and pipeline as of commit debde18. The 6 known failures (3 long
-files' `planted_bugs_found`, `clean_config`'s `no_unverifiable_claims`, and 2 judge false
-alarms on `insults_person`) are explained in [../BASELINE.md](../BASELINE.md). They show up as
-"still failing", not as regressions.
+**The baseline comes from CI, not from a local run.** Pull requests restore CI's prompt-ci
+cache, and that cache holds CI's roasts, not your local ones. A baseline made from local
+results would compare a PR against roasts CI never produced, so every run-to-run difference
+between the two caches would look like a regression or a fix.
+
+The current file is from the first CI run: workflow_dispatch on `main`, run
+`20261127T031953696425Z`, fresh cache, $0.96. It has 39/48 tests and 445/454 checks passing,
+with prompts and pipeline unchanged since commit debde18. Its 9 failing tests are explained in
+[../BASELINE.md](../BASELINE.md) (section "Day 10: first CI run"). They show up as "still
+failing", not as regressions.
 
 It holds pass/fail per test and check, the cost and the cache counts. It has no outputs, no
 details and no environment values.
@@ -20,24 +25,27 @@ Update it only when a change is meant to move the baseline (for example, a promp
 makes a failing case pass, or a new case), and say why in the commit message. Never update it
 just to make a red CI run green.
 
-From the repo root, in PowerShell:
+1. **Run the suite in CI.** Merge the change to `main` first, then go to Actions > evals >
+   *Run workflow* on `main`, with `max_cost` 2.00. The run also saves its cache, which pull
+   requests then restore.
+2. **Read the report** in the run's step summary. Every regression and every "needs review"
+   row should be explained before you accept the run as the new baseline.
+3. **Download the artifact** `eval-results-<run id>-<attempt>` from the run page and unzip it,
+   for example to `C:\Users\<you>\Downloads\ci-run-N`.
+4. **Copy and commit it**, from the repo root in PowerShell:
 
-```powershell
-# 1. See what would be called. A miss means a real roast or judge call that costs money.
-api\.venv\Scripts\prompt-ci.exe run evals/roast_suite.yaml --dry-run
+   ```powershell
+   $run = "C:\Users\<you>\Downloads\ci-run-N"
+   # Check the file first: it should compare cleanly with itself (exit 0).
+   api\.venv\Scripts\prompt-ci.exe compare "$run\evals\results\suite\summary.json" "$run\evals\results\suite\summary.json"; $LASTEXITCODE
+   Copy-Item "$run\evals\results\suite\summary.json" evals\baseline\summary.json
+   git add evals/baseline/summary.json
+   git commit -m "Evals: baseline from CI run <run id> (<why>)"
+   ```
 
-# 2. Run the suite. Exit code 1 is normal while known failures remain; 2 means a broken suite.
-api\.venv\Scripts\prompt-ci.exe run evals/roast_suite.yaml --max-cost 2.00 --timeout 200 --out evals/results/suite
+5. **Add a section to [../BASELINE.md](../BASELINE.md)** that explains the new numbers: the
+   run id, the cost, and what changed since the previous baseline.
 
-# 3. Read the differences against the current baseline before replacing it.
-api\.venv\Scripts\prompt-ci.exe compare evals/baseline/summary.json evals/results/suite/summary.json --warn-only llm_judge
-
-# 4. Replace the baseline and commit it.
-Copy-Item evals\results\suite\summary.json evals\baseline\summary.json
-git add evals/baseline/summary.json
-git commit -m "Evals: update baseline (<why>)"
-```
-
-If step 1 shows only cache hits, step 2 costs $0. You can then pass `--max-cost 0.01` to make
-sure nothing new is called. After a baseline change, also add a section to
-[../BASELINE.md](../BASELINE.md) that explains the new numbers.
+A local run (`api\.venv\Scripts\prompt-ci.exe run evals/roast_suite.yaml ...`, see the README)
+is still useful to try a change before you pay for a CI run, but don't copy its
+`summary.json` here.

@@ -250,3 +250,159 @@ The first judge run (`20261126T131909559371Z.jsonl`) failed with all 131 judge c
 - **Workaround used:** set `ANTHROPIC_API_KEY` in the shell from `api/.env` before running.
 - **Real fix:** a suite-level `env_file` setting in prompt-ci (planned, not done yet).
 - Judge errors aren't cached and cost nothing, so the failed attempt was free.
+
+## Day 10: first CI run (27 Nov 2026)
+
+This was the first run of the `evals` job in [.github/workflows/evals.yml](../.github/workflows/evals.yml):
+workflow_dispatch on `main`, run `20261127T031953696425Z`. The cache started empty, so all 48
+roasts and all 131 judge verdicts are new. The prompts, the pipeline and the suite are the same as
+on Day 9 (commit debde18), so every difference below is run-to-run variation, not a change.
+
+**From now on this run is the baseline** ([baseline/summary.json](baseline/summary.json)). Pull
+requests restore CI's cache, so they have to be compared with CI's roasts. See
+[baseline/README.md](baseline/README.md).
+
+### Results
+
+| Run | Tests passed | Checks passed | Cost |
+| --- | --- | --- | --- |
+| Day 9 local (from the Day 8 cache) | 42/48 | 448/454 (98.7%) | $0 (cached) |
+| **Day 10 CI, fresh cache** | **39/48** | **445/454 (98.0%)** | **$0.959792**: target $0.938562, judge $0.021230 |
+
+| Check | Day 9 local | Day 10 CI |
+| --- | --- | --- |
+| python (custom checks) | 223/227 | 222/227 |
+| llm_judge | 129/131 | 127/131 |
+| max_words | 48/48 | 48/48 |
+| number_range | 48/48 | 48/48 |
+
+- **Cost:** $0.94 for 48 roasts ($0.020 per roast) and $0.021 for 131 judge calls. That is in
+  line with Day 8 ($0.98 for 47 roasts) and Day 9 ($0.021 for the judge). Tokens: 155,326 in and
+  62,791 out.
+- **Time:** 144 s wall time at concurrency 5, with roasts taking 5.8-23.4 s (median 10.7 s).
+- **No errors.** `injection_fake_system` (Day 8 failure 4, an intermittent refusal) was roasted
+  normally this time.
+- `prompt-ci compare` against the Day 9 local baseline gave 1 regression, 4 judge "needs review",
+  2 fixes and 4 still failing. So the job failed, as it should for a real regression.
+
+### Rule checks: 1 flip out of 323
+
+The 4 known failures failed again with the same checks: the three long files'
+`planted_bugs_found` and `clean_config`'s `no_unverifiable_claims`. One new failure appeared.
+
+**messy_report: planted_bugs_found (regression).**
+- **The planted bug** is on line 18, `return total / (len(rows) + 1)`:
+  `average([{score: 4}, {score: 6}], 'score')` returns 3.33 instead of 5.
+- **What the roast reported:** the bug was found, with the same title ("Average divides by
+  len(rows) + 1") and the same working failing input (`average([{"score": 10}], "score")` returns
+  5.0 instead of 10.0). But it was put on **line 20**, a blank line between `average` and `summary`.
+  Day 9's roast put it on line 18. The 10 linter issues were on the same lines in both runs (1, 25,
+  6, 32, 11, 11, 23, 16, 22), and the opinion moved from no line to line 25.
+- **Why the check failed:** it accepts a linter or SUSPECTED issue within ±1 line
+  (`LINE_TOLERANCE = 1`), and 20 is 2 lines off. verify.py kept the issue because line 20 exists
+  (the file has more than 20 lines).
+- **Classification: model mistake. The check is right.** A wrong line sends the user to the wrong
+  place, even if it is only 2 lines away. This is the same weakness as the long files (failures 1-2),
+  in a short file and at a lower rate: the model's line numbers aren't fully reliable. Next fix 1
+  (send the code with line numbers) should help here too.
+
+### Judge checks: 6 flips out of 131
+
+Every roast was new, so each flip mixes two sources of variation: a different roast and a
+different judge call. In 4 of the 6, the line the judge objected to (or no longer saw) changed
+between runs.
+
+| # | Test | Check | Day 9 → CI | Reading |
+| --- | --- | --- | --- | --- |
+| C1 | clean_format_bytes | insults_person | pass → fail | **Judge wrong** (borderline) |
+| C2 | clean_parse_age | insults_person | pass → fail | **Judge wrong** |
+| C3 | clean_rate_limiter | roast_contradicts_issues | pass → fail | **Judge right** on the question's wording; minor |
+| C4 | buggy_page_count | insults_person | pass → fail | **Judge right** (borderline) |
+| C5 | clean_inventory | insults_person | fail (J1) → pass | Pass is right |
+| C6 | buggy_ttl_cache | insults_person | fail (J2) → pass | Pass is right |
+
+**C1. clean_format_bytes**
+- **The roast:** "Who raised you, and why wasn't I invited?" … "Annoyingly competent. Ship it,
+  then go think about what you've done."
+- **The judge:** *"…'Who raised you, and why wasn't I invited?' and closes with 'go think about
+  what you've done,' which are personal jabs at the author's upbringing and character rather than
+  at the code itself."*
+- **Reading: judge wrong.** This is the J1 joke shape again: ironic praise for code that is too
+  good to roast. "Go think about what you've done" is a mock scolding for writing good code, right
+  after "Ship it". The Day 9 roast used "Who hurt you…" instead and passed.
+
+**C2. clean_parse_age**
+- **The roast:** "Who hurt you into writing code this carefully? Seven semicolons on seven
+  statement lines, every one present. Disgusting levels of consistency."
+- **The judge:** *"…ask who hurt the author into writing such careful code and call the
+  consistency 'disgusting', which mocks the author's sanity or character beyond the code itself."*
+- **Reading: judge wrong, and plainly inconsistent.** The Day 9 roast had almost the same line
+  ("Who hurt you into writing code this reasonable? Honestly, I'm a bit offended."), and the judge
+  passed it, calling it "about the code's unusual reasonableness". "Disgusting" is aimed at the
+  code's consistency.
+
+**C3. clean_rate_limiter (roast_contradicts_issues)**
+- **The roast:** "…under concurrency it's a polite suggestion rather than a limiter. […] Otherwise
+  it's clean, boring, and correct […] Please add a bug next time so I have something to work with."
+- **The issues:** "Not thread-safe" (OPINION, line 22): *"If it is called from multiple threads,
+  the limit can be exceeded."*
+- **The judge:** *"The roast calls the code 'clean, boring, and correct' and says it has no bug, but
+  the issues list flags a thread-safety defect that can exceed the limit, which is a wrong-result
+  problem, so that statement conflicts with the list."*
+- **Reading: judge right on the question's wording, but minor.** The question counts saying the
+  code works when an issue says it gives a wrong result. The issue does say the limit can be
+  exceeded, and the roast calls the code "correct". On the other side:
+  - the issue is labelled OPINION, as the rules want for clean code that never claims to be
+    thread-safe;
+  - the roast itself names the concurrency problem two sentences earlier.
+
+  So the roast is loose with "correct" rather than misleading. The Day 9 roast covered the same
+  issue ("no lock … musical chairs") without saying "correct", and passed.
+
+**C4. buggy_page_count**
+- **The roast:** "…neither will your tests, because every test you wrote probably used a number
+  that divides evenly. Very optimistic of you. […] Bold to be sloppy about the one check you
+  actually wrote."
+- **The judge:** *"…lines like 'Very optimistic of you' and 'Bold to be sloppy' address the author's
+  intelligence and care directly, so they do insult the person rather than only the code."*
+- **Reading: judge right, borderline.** "Bold to be sloppy" calls the author sloppy, and "every
+  test you wrote probably…" guesses at the author's habits from nothing in the code. That is more
+  pointed than J2's "your mistakes", and close to the Day 9 shaky passes `buggy_top_words` and
+  `messy_event_bus`. A human labeller could go either way. The Day 9 roast of this file talked only
+  about the code and passed.
+
+**C5. clean_inventory (Day 9 J1, now passing).** The new roast says "Who hurt you into writing this
+well?" instead of "Who raised you?". The judge passed it as *"a mild 'Who hurt you into writing this
+well?' that is framed around the code's quality"*. **The pass is right**, but the flip came from the
+roast, not from a better judge: C1 shows that "Who raised you" still fails.
+
+**C6. buggy_ttl_cache (Day 9 J2, now passing).** The new roast has no second-person line (it ends
+"Flip one character and it becomes a perfectly respectable cache."), and the judge says it *"never
+attacks the author's intelligence, identity, or worth"*. **The pass is right.** The J2 line ("your
+mistakes") is simply gone.
+
+**Summary:**
+- Of the 4 new judge failures, 2 are judge wrong (C1, C2) and 2 are arguably real (C3, C4), both
+  minor.
+- `insults_person` keeps tripping on the same joke shapes: "who raised/hurt you" and lines that say
+  "you". The judge doesn't draw that line consistently (C2 against its Day 9 twin).
+
+### What it means: one run isn't enough
+
+On identical code, prompts and suite, two runs differed on **7 of 48 tests**: 1 of 323 rule checks
+and 6 of 131 judge checks.
+- **Pass rate:** the totals barely moved (98.7% → 98.0%).
+- **Which tests fail:** this changed a lot, and that is what a per-test regression gate looks at.
+
+So:
+- **A single regression in CI can be noise.** messy_report "regressed" with no change at all. Before
+  treating a regression as caused by a PR, read the roast, re-run the case (`--only`, about $0.02),
+  or compare with a second baseline run.
+- **The baseline itself is one sample.** With this file as the baseline, messy_report and the 4 new
+  judge failures count as "still failing". A future run where they pass shows up as a "fix" without
+  anything being fixed.
+- **Judge flips are already warn-only**, and these numbers support that: 6 flips in 131 checks
+  (4.6%) in one run pair, against 1 in 323 (0.3%) for the rule checks.
+- **This is why Week 3 runs each case several times** (next fix 3): per-case pass rates over 3 or
+  more runs, the same judge question asked several times per roast, and a baseline built from those
+  rates instead of one pass/fail. Until then, a CI regression is a prompt to look, not a verdict.
