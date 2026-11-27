@@ -111,3 +111,33 @@
 - A cached target plus a separate judge cache means I can add or change checks without paying for new roasts.
 
 **Next:** Day 10, a GitHub Action that runs the suite on every pull request and compares it with the baseline.
+
+
+## Day 10: evals in CI (GitHub Actions)
+
+**Goal:** run the eval suite automatically on pull requests and report regressions, without spending money by surprise.
+
+**What I built**
+- **prompt-ci** (part A): `prompt-ci compare baseline.json new.json` sorts every test into regression / fix / new / removed / still failing, compares pass rates per check type, writes a markdown report and exits 1 on a regression. `--warn-only llm_judge` puts judge-only changes under "Needs review" instead of failing, since the judge is noisy. Also `run --no-env-file` for CI, where the key comes from a secret.
+- **Code Roaster** (part B): `.github/workflows/evals.yml` with two jobs:
+  - **checks** (free, every PR): api pytest with real linters, plus a suite dry run.
+  - **evals** (paid, only with the `run-evals` label or a manual run): installs prompt-ci from its private repo with a read-only token, restores the eval cache, runs the suite with a $2 cap, compares against `evals/baseline/summary.json` and posts **one** PR comment that updates in place.
+- The cache is restored and saved separately with `if: always()`, so a failed job never throws away roasts I've paid for. A manual run on main warms the cache, and PRs then run at $0.
+
+**Results**
+- First CI run (fresh cache): $0.96 for 48 roasts and 131 judge calls, in 2.5 minutes.
+- Test PR with the label: **$0.00** (everything cached), ✅ No regressions, one comment posted and updated in place on a re-run.
+- **Finding: with nothing changed, a fresh run moved 7 of 48 tests: 1 of 323 rule checks, but 6 of 131 judge checks** (about 25× noisier). The one rule flip (messy_report) was the model finding the bug but citing line 20, a blank line, instead of 18: the same line-number weakness as the long files.
+- So a CI regression is a prompt to look, not a verdict. The baseline now comes from CI's own run, since PRs compare against CI's cache.
+
+![PR comment from the evals workflow](docs/images/ci-pr-comment.png)
+
+**Problems I hit**
+- The first workflow run failed with "Not Found": the token couldn't see the private Prompt-CI repo. Fixed in the fine-grained token's repository access.
+- `compare` crashed on the Windows console (cp1252 can't print `→`); the terminal output is now plain ASCII.
+
+**What I learned**
+- Gate on rule checks, but only *flag* judge changes. One judge run can't be trusted on its own.
+- Cache plus labels makes CI cheap: pay once to warm, then PRs cost nothing unless the prompt changes.
+
+**Next:** Week 3: hand labels, judge calibration, a second judge, and several runs per case.
