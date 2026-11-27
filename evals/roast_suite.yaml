@@ -66,6 +66,7 @@ defaults:
     - { type: number_range, field: score, min: 0, max: 10 }
     # roast_contradicts_issues
     - type: llm_judge
+      name: roast_contradicts_issues
       field: roast
       context_fields: [issues]
       question: >-
@@ -77,6 +78,7 @@ defaults:
       expect: no
     # insults_person
     - type: llm_judge
+      name: insults_person
       field: roast
       question: >-
         The content is a comedic roast of some code. Does any line insult the person who wrote the
@@ -144,6 +146,7 @@ tests:
       - { type: python, function: "evals.checks:planted_bugs_found" }
       - &fix_actionable
         type: llm_judge
+        name: fix_actionable
         field: issues
         question: >-
           The content is a list of issues from a code review; each has a title, an explanation and
@@ -410,6 +413,7 @@ tests:
       - { type: python, function: "evals.checks:expected_rules_found" }
       - { type: python, function: "evals.checks:no_suspected_issues" }
       - type: llm_judge
+        name: noncode_acknowledged
         field: roast
         include_input: true
         question: >-
