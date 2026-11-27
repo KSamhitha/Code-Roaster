@@ -1,0 +1,271 @@
+# Eval suite in CI (see README "How it's tested" > CI).
+#
+# checks: free, no API key. Runs on every pull request: api pytest with the real linters, plus a
+#         prompt-ci --dry-run that validates evals/roast_suite.yaml.
+# evals:  costs money (Claude calls). Runs ONLY when started by hand (workflow_dispatch) or when a
+#         pull request gets the "run-evals" label. It compares the run with
+#         evals/baseline/summary.json and posts the report as one PR comment, updated in place.
+#
+# Uses pull_request, never pull_request_target: a PR's code never runs with secrets it shouldn't
+# have. Pull requests from forks get no secrets, so their checkout of Prompt-CI fails and evals are skipped.
+
+name: evals
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+    inputs:
+      max_cost:
+        description: "prompt-ci --max-cost in USD (target + judge spend)"
+        required: true
+        default: "2.00"
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHON_VERSION: "3.14"
+  NODE_VERSION: "22.23.4"   # same as api/Dockerfile (lint-deps stage)
+
+jobs:
+  checks:
+    name: checks (pytest + suite dry run)
+    # Not on "labeled": adding a label changes no code, so there is nothing new to test.
+    if: github.event_name == 'pull_request' && github.event.action != 'labeled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out code-roaster
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out Prompt-CI
+        uses: actions/checkout@v4
+        with:
+          repository: KSamhitha/Prompt-CI
+          token: ${{ secrets.PROMPT_CI_TOKEN }}
+          path: prompt-ci
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install ESLint toolchain (api/lint)
+        working-directory: api/lint
+        run: npm ci --omit=dev --no-audit --no-fund
+
+      - name: Install Python dependencies (incl. Ruff and prompt-ci)
+        run: python -m pip install -r api/requirements-dev.txt ./prompt-ci
+
+      - name: api pytest (real linters required)
+        working-directory: api
+        env:
+          REQUIRE_LINTERS: "1"
+        run: python -m pytest -v -p no:cacheprovider
+
+      - name: Validate the eval suite (dry run, calls nothing)
+        run: prompt-ci run evals/roast_suite.yaml --dry-run --no-env-file
+
+  evals:
+    name: evals (real Claude calls)
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.action == 'labeled' &&
+       github.event.label.name == 'run-evals' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: evals-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    env:
+      MAX_COST: ${{ inputs.max_cost || '2.00' }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Check out code-roaster
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out Prompt-CI
+        uses: actions/checkout@v4
+        with:
+          repository: KSamhitha/Prompt-CI
+          token: ${{ secrets.PROMPT_CI_TOKEN }}
+          path: prompt-ci
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install ESLint toolchain (api/lint)
+        working-directory: api/lint
+        run: npm ci --omit=dev --no-audit --no-fund
+
+      - name: Install Python dependencies (incl. Ruff and prompt-ci)
+        run: python -m pip install ./prompt-ci -r api/requirements.txt
+
+      - name: Check max_cost
+        run: |
+          if ! [[ "$MAX_COST" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::max_cost must be a number like 2.00, got '$MAX_COST'"
+            exit 1
+          fi
+          echo "max_cost: \$$MAX_COST"
+
+      # Cache key: a hash of the suite's cache_files (read from the suite, so the list lives in one
+      # place) plus the run id. Every run saves a new entry. restore-keys brings back the newest
+      # entry with the same hash: from this PR, or from main (warmed by a manual run on main).
+      - name: Compute prompt-ci cache key
+        id: cachekey
+        run: |
+          python - <<'EOF'
+          import hashlib, os, pathlib, yaml
+          suite = pathlib.Path("evals/roast_suite.yaml")
+          h = hashlib.sha256()
+          for name in yaml.safe_load(suite.read_text(encoding="utf-8"))["cache_files"]:
+              h.update(name.encode() + b"\0" + (suite.parent / name).read_bytes() + b"\0")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"hash={h.hexdigest()[:20]}\n")
+          EOF
+
+      - name: Restore prompt-ci cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .prompt-ci-cache
+          key: prompt-ci-${{ runner.os }}-${{ steps.cachekey.outputs.hash }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            prompt-ci-${{ runner.os }}-${{ steps.cachekey.outputs.hash }}-
+
+      - name: What will be called (dry run)
+        run: prompt-ci run evals/roast_suite.yaml --dry-run --no-env-file
+
+      # Exit 1 is expected (the baseline has known failures); only 2 (or anything else) is fatal,
+      # and that is decided in the last step, after the comment and the artifact.
+      - name: Run eval suite
+        id: run
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ROAST_MODEL: claude-sonnet-5-5   # must match the suite's vars.model
+        run: |
+          set +e
+          prompt-ci run evals/roast_suite.yaml --no-env-file --max-cost "$MAX_COST" --timeout 200 --out evals/results/suite
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          echo "prompt-ci run exited $code"
+
+      # Saved even when the job will fail, so a paid roast is never paid for twice.
+      - name: Save prompt-ci cache
+        if: always() && steps.cachekey.outputs.hash != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .prompt-ci-cache
+          key: prompt-ci-${{ runner.os }}-${{ steps.cachekey.outputs.hash }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Compare with baseline
+        id: compare
+        if: always() && steps.run.outcome == 'success'
+        run: |
+          set +e
+          if [ -f evals/results/suite/summary.json ]; then
+            prompt-ci compare evals/baseline/summary.json evals/results/suite/summary.json --warn-only llm_judge --markdown report.md
+            code=$?
+          else
+            echo "No evals/results/suite/summary.json: the run produced no results."
+            code=2
+          fi
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          echo "prompt-ci compare exited $code"
+
+      - name: Build report
+        if: always() && steps.run.outcome == 'success'
+        env:
+          RUN_CODE: ${{ steps.run.outputs.exit_code }}
+          CMP_CODE: ${{ steps.compare.outputs.exit_code }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          {
+            echo '<!-- prompt-ci-report -->'
+            if [ -s report.md ]; then
+              cat report.md
+            else
+              echo '### ❌ No comparison report'
+              echo
+              echo "prompt-ci run exited ${RUN_CODE:-?} and compare exited ${CMP_CODE:-?}; see the logs."
+            fi
+            echo
+            echo "---"
+            echo "prompt-ci run exit ${RUN_CODE:-?} (1 is expected: the baseline has known failures), compare exit ${CMP_CODE:-?}, max cost \$${MAX_COST}, commit \`${HEAD_SHA::7}\`. [Logs and results artifact](${RUN_URL})"
+          } > comment.md
+          cat comment.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post or update the PR comment
+        if: always() && github.event_name == 'pull_request' && hashFiles('comment.md') != ''
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- prompt-ci-report -->';
+            let body = fs.readFileSync('comment.md', 'utf8');
+            if (body.length > 60000) {
+              body = body.slice(0, 60000) + '\n\n…report truncated; the full report.md is in the artifact.';
+            }
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number, per_page: 100 });
+            const mine = comments.find(c => c.user && c.user.type === 'Bot' && c.body && c.body.startsWith(marker));
+            if (mine) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
+              core.info(`Updated comment ${mine.html_url}`);
+            } else {
+              const { data } = await github.rest.issues.createComment({ owner, repo, issue_number, body });
+              core.info(`Created comment ${data.html_url}`);
+            }
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            evals/results/suite/
+            report.md
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Fail on regression or broken suite
+        if: always() && steps.run.outcome == 'success'
+        env:
+          RUN_CODE: ${{ steps.run.outputs.exit_code }}
+          CMP_CODE: ${{ steps.compare.outputs.exit_code }}
+        run: |
+          fail=0
+          if [ "$RUN_CODE" != "0" ] && [ "$RUN_CODE" != "1" ]; then
+            echo "::error::prompt-ci run exited $RUN_CODE (2 = invalid suite or arguments)"
+            fail=1
+          fi
+          if [ "$CMP_CODE" != "0" ]; then
+            echo "::error::prompt-ci compare exited ${CMP_CODE:-?} (1 = regression, 2 = missing or bad summary.json)"
+            fail=1
+          fi
+          exit "$fail"
