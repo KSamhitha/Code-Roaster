@@ -88,6 +88,25 @@ api\.venv\Scripts\prompt-ci.exe run evals/roast_suite.yaml --max-cost 2.00 --tim
 
 Results are cached in `.prompt-ci-cache/`, keyed on each case, its vars, the prompts, the pipeline code and the lint config, so a re-run costs $0 until one of those changes. The suite calls the pipeline in-process, so the API's rate limits and daily budget don't apply; `--max-cost` is the guard. Day 3's hand-judged results for the first 7 cases are in [evals/results/day3.md](evals/results/day3.md).
 
+### CI
+
+[`.github/workflows/evals.yml`](.github/workflows/evals.yml) has two jobs:
+
+- **checks** (free, no API key) runs on every pull request. It runs the api tests with the real ESLint and Ruff installed, and `prompt-ci run evals/roast_suite.yaml --dry-run --no-env-file`, which validates the suite without calling anything.
+- **evals** (real Claude calls, so it costs money) never runs on a plain push. It runs only when:
+  - a pull request gets the **`run-evals`** label (re-add the label to run it again after new commits), or
+  - you start it by hand: Actions > evals > *Run workflow*, with **`max_cost`** (default `2.00`).
+
+**Cost cap:** `--max-cost` (default $2.00, target and judge spend together) stops new calls once it's reached. A run with every roast and verdict in the cache costs $0. A run with an empty cache costs about $1 (48 roasts plus 131 judge calls). The prompt-ci cache is saved after every run, including failed ones. A pull request restores the newest cache from its own earlier runs or from `main`, so start a manual run on `main` after a prompt change to warm the cache for pull requests.
+
+**The report:** the job compares the run with the committed baseline, [`evals/baseline/summary.json`](evals/baseline/), using `prompt-ci compare --warn-only llm_judge`. The report then shows up in three places:
+
+- as **one comment on the pull request**, updated in place on later runs;
+- in the run's **step summary** (the only place for a manual run);
+- in the **`eval-results-…` artifact**, together with the raw JSONL results.
+
+**When the job fails:** only on a regression (a test that passed in the baseline and fails now, or a pass-rate drop outside `llm_judge`) or a broken suite. It does not fail on the baseline's known failures (prompt-ci exit code 1). A new judge failure is listed under "needs review", which doesn't fail the job. To change the baseline on purpose, see [evals/baseline/README.md](evals/baseline/README.md).
+
 ## Project layout
 
 ```

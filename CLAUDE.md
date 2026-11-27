@@ -22,6 +22,8 @@ A web app that roasts code in a funny way and then gives real, useful feedback. 
 
 ## Evals
 - evals/roast_suite.yaml is the single source of truth for what each case in evals/cases/ should produce (expected_rules, planted_bugs, score_range in each test's vars). Don't repeat expectations elsewhere.
+- CI (.github/workflows/evals.yml): job "checks" (every PR, free: api pytest with real linters, suite --dry-run --no-env-file); job "evals" (paid) only on the "run-evals" PR label or workflow_dispatch (input max_cost, default 2.00). It compares the run with evals/baseline/summary.json (`prompt-ci compare --warn-only llm_judge`) and posts one PR comment, found by `<!-- prompt-ci-report -->`. The job fails only on a regression or exit 2. Never trigger evals on push, and never use pull_request_target. Secrets: ANTHROPIC_API_KEY and PROMPT_CI_TOKEN.
+- evals/baseline/summary.json is what CI compares against. Update it only on purpose (see evals/baseline/README.md), never just to turn a red run green.
 - evals/roaster_target.py runs the /roast pipeline in-process for Prompt CI (no rate limit, no budget); evals/checks.py holds the custom checks. Baseline and failure analysis: evals/BASELINE.md.
 - Setup (once, from api/): `.\.venv\Scripts\python.exe -m pip install -e ../../prompt-ci` (a local dev tool; never add it to requirements.txt).
 - Run from the repo root: `api\.venv\Scripts\prompt-ci.exe run evals/roast_suite.yaml --dry-run`, then with `--max-cost 2.00 --timeout 200 --out evals/results/suite`. Real runs cost money (~$1 for all 48): only the user starts them.
