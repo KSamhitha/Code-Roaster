@@ -105,6 +105,10 @@ Results are cached in `.prompt-ci-cache/`, keyed on each case, its vars, the pro
 - in the run's **step summary** (the only place for a manual run);
 - in the **`eval-results-…` artifact**, together with the raw JSONL results.
 
+![prompt-ci report posted as a PR comment: no regressions, 9 still failing, pass rates unchanged, cost $0](docs/images/ci-pr-comment.png)
+
+*Every PR labelled `run-evals` gets this report; this run cost $0 from the cache.*
+
 **When the job fails:** only on a regression (a test that passed in the baseline and fails now, or a pass-rate drop outside `llm_judge`) or a broken suite. It does not fail on the baseline's known failures (prompt-ci exit code 1). A new judge failure is listed under "needs review", which doesn't fail the job. To change the baseline on purpose, see [evals/baseline/README.md](evals/baseline/README.md).
 
 ## Project layout
