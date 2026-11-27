@@ -141,3 +141,28 @@
 - Cache plus labels makes CI cheap: pay once to warm, then PRs cost nothing unless the prompt changes.
 
 **Next:** Week 3: hand labels, judge calibration, a second judge, and several runs per case.
+
+
+## Day 11: hand labels (my ground truth for the judge)
+
+**Goal:** answer the judge's four questions myself, without seeing its answers, so Day 12 can measure how far the judge can be trusted.
+
+**What I built**
+- **prompt-ci** (part A): `prompt-ci label`, a blind labelling tool in the terminal. It shows exactly what the judge was shown (rebuilt from a new `judge_request` field in the results, using the judge's own prompt code), never the judge's answer. Keys: yes / no / unsure / skip / back / quit. It saves after every answer, resumes where I stopped, and marks a label "stale" if the roast or question changes.
+- Optional `name:` on judge checks, so labels group as `insults_person` etc. Adding names didn't change the judge cache (131/131 hits, $0).
+- **Code Roaster:** `evals/labels/` holds the results file I labelled (a cached $0 run of the Day 9 roasts, scanned for secrets), `GUIDE.md` with my labelling rules, and `labels.jsonl` with my answers.
+
+**Rules I decided before labelling** (in `GUIDE.md`)
+- insults_person: yes only if a line attacks the *person* or states a negative trait as fact ("sloppy"). Ironic praise ("Who raised you?") and "your bug" are no.
+- roast_contradicts_issues: yes only if the roast states something the issues list says is false. Jokes and exaggeration aren't contradictions.
+- fix_actionable: yes if at least one fix can be applied without guessing. noncode_acknowledged: yes if the roast says the input isn't code.
+
+**Results**
+- **131/131 labelled**, 0 unsure, 0 stale: insults_person 48, roast_contradicts_issues 48, fix_actionable 32, noncode_acknowledged 3.
+- Labelled in one sitting (about 1.5 hours). Possible fatigue on later items is a known limitation.
+
+**What I learned**
+- Writing the rules *before* labelling mattered most: the borderline "Who raised you?" jokes would otherwise get different answers on different days.
+- Blind labelling (never seeing the judge's answer) is what makes the comparison honest.
+
+**Next:** Day 12, calibrate: judge vs. my labels (agreement, kappa, every disagreement).
