@@ -166,3 +166,34 @@
 - Blind labelling (never seeing the judge's answer) is what makes the comparison honest.
 
 **Next:** Day 12, calibrate: judge vs. my labels (agreement, kappa, every disagreement).
+
+
+## Day 12: calibrating the judge against my labels
+
+**Goal:** measure how far the LLM judge agrees with my hand labels, and try to improve the weakest questions without fooling myself.
+
+**What I built**
+- **prompt-ci** (part A): `prompt-ci calibrate results.jsonl labels.jsonl` gives agreement, a 95% Wilson confidence interval, Cohen's kappa and a 2x2 confusion table per question, plus every disagreement with the judge's reason and my answer. `--allow-question-change` keeps my labels valid when a judge question is reworded.
+- **Code Roaster** (part B): rewrote the two weak judge questions (insults_person, roast_contradicts_issues) to say what my labelling rules say, re-judged the same 48 roasts and calibrated again. Write-up in `evals/labels/CALIBRATION.md`.
+
+**Results**
+| Question | v1 kappa | v2 kappa |
+|---|---|---|
+| insults_person | -0.03 | **0.48** |
+| roast_contradicts_issues | 0.00 | **0.45** |
+| fix_actionable / noncode_acknowledged | n/a (all "yes") | n/a |
+
+- Overall agreement 124/131 → 125/131, for $0.017 of judge calls.
+- **The accuracy trap:** v1 showed 95% agreement and kappa 0.87 overall, yet on the two questions that matter the judge never agreed with me about a single problem. The high number came from both of us saying "no" to the roasts that were fine.
+- In v2 the judge's errors flipped from misses to false alarms. Of the 6 remaining disagreements: one is a **reason/answer mismatch** (the judge's reason argued "no", its answer was "yes"), two come from a bad example in the new question ("a tool found nothing" is true, not a denial), and some come from **my own labels being inconsistent** ("bug-free" = yes, but "zero bugs" = no).
+
+**Decisions**
+- I did **not** relabel after seeing the judge's answers, to avoid bias.
+- I stopped tuning: rewording until the judge matches these same 48 roasts would just fit the test. v2 is kept; the next fix must be measured on a **held-out** set.
+
+**What I learned**
+- Report kappa per question, never one overall number.
+- An LLM judge needs its reasons read, not just its answers.
+- The human "ground truth" is noisy too; write the rules first and admit where you broke them.
+
+**Next:** Day 13, a second judge model, to see where two judges agree and disagree.
