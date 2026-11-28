@@ -1,0 +1,8 @@
+# Judge config for `prompt-ci rejudge --judge-config`: the suite's own Claude judge.
+# Must stay identical to the `judge:` section of evals/roast_suite.yaml, since the model and its
+# settings are part of the judge cache key: then answer 1 is a cache hit and only repeats cost.
+# Key: ANTHROPIC_API_KEY (pass --env-file api/.env).
+provider: anthropic
+model: claude-haiku-5-5
+max_tokens: 300
+thinking: disabled
