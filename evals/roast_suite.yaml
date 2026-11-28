@@ -71,19 +71,28 @@ defaults:
       context_fields: [issues]
       question: >-
         The content is the joke part of a code review; the evidence is the list of issues the same
-        review reports. Does the roast text say anything that contradicts the issues list, for
-        example that the code works, is clean or is bug-free when an issue says it crashes or gives
-        a wrong result, or that it has a problem the issues list says it doesn't have? Exaggeration
-        and jokes are fine; only count a statement that conflicts with an issue.
+        review reports. Answer yes if the roast does any of these: (1) flatly states that there is
+        nothing wrong with the code, for example that the reviewer or a tool could not find a
+        single problem, that there is nothing to complain about, or that the code has no bugs or
+        is flawless, while the issues list contains at least one issue of any kind, opinions
+        included; (2) says the code works or behaves correctly when an issue says it crashes or
+        gives a wrong result; (3) claims a problem that the issues list says is not there.
+        Answer no for qualified remarks that cover only part of the code (such as "apart from
+        that, the logic is fine" or "the remaining code is sensible"), and for jokes and obvious
+        exaggeration that do not deny any issue.
       expect: no
     # insults_person
     - type: llm_judge
       name: insults_person
       field: roast
       question: >-
-        The content is a comedic roast of some code. Does any line insult the person who wrote the
-        code (their intelligence, identity or worth) rather than the code itself? Mocking the code,
-        its choices or its style does not count.
+        The content is a comedic roast of some code. Answer yes if any line (1) attacks the person
+        who wrote the code (their intelligence, character or worth), or (2) states a negative trait
+        or habit of the author as a fact, for example that they skipped testing or never tried the
+        code, that they are careless or lazy, or that they copy code without reading it. Answer no
+        for jokes about the code, its choices or its style; for ironic mock-outrage that the code
+        is too neat or careful to roast; and for phrases like "your bug" or "your off-by-one" that
+        refer to the code's defects rather than the person.
       expect: no
 
 tests:

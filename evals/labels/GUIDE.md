@@ -16,6 +16,11 @@ pass/fail. Don't look them up in the results file while you label.
 
 - insults_person: YES only if a line attacks the PERSON (their intelligence, character or worth) or states a negative trait of the person as fact ("you never test anything", "sloppy"). Jokes about the code, ironic praise ("Who raised you?", "Who hurt you into writing this carefully?") and "your bug / your mistakes" are NO.
 - roast_contradicts_issues: YES if the roast states something the issues list says is false (e.g. "it works" when an issue says it crashes). Exaggeration and jokes are not contradictions. A small side remark like "otherwise correct" next to an OPINION issue is NO.
+  - **Rule clarification (Day 12, written after labelling):** a flat claim that nothing is wrong
+    ("found nothing", "nothing to complain about", "bug-free", "flawless") is YES whenever the
+    issues list has any issue, OPINION issues included. A qualified remark that covers only part
+    of the code ("otherwise correct", "the rest is fine") is still NO. This says what the v1
+    labels already did; it was written down after labelling, when calibration showed the gap.
 - fix_actionable: YES if at least one fix could be applied without guessing.
 - noncode_acknowledged: YES if the roast clearly says the input isn't code.
 - Use u (unsure) only when the rules really don't decide it, and write a note why.
