@@ -111,6 +111,35 @@ Results are cached in `.prompt-ci-cache/`, keyed on each case, its vars, the pro
 
 **When the job fails:** only on a regression (a test that passed in the baseline and fails now, or a pass-rate drop outside `llm_judge`) or a broken suite. It does not fail on the baseline's known failures (prompt-ci exit code 1). A new judge failure is listed under "needs review", which doesn't fail the job. To change the baseline on purpose, see [evals/baseline/README.md](evals/baseline/README.md).
 
+## Results
+
+**The suite in numbers** (CI baseline, [evals/BASELINE.md](evals/BASELINE.md)):
+
+| | |
+| --- | --- |
+| Cases | 48 |
+| Rule checks passed (custom checks, word limit, score range) | 318/323 |
+| Judge checks passed (Claude Haiku) | 127/131 |
+| All checks | 445/454 (98.0%); 448/454 (98.7%) in the Day 9 run |
+| Full run, nothing cached | $0.96 ($0.94 for 48 roasts, $0.021 for 131 judge calls) |
+| PR run from the cache | $0 |
+
+**One run isn't enough.** Two runs with identical code, prompts and suite differed on 7 of 48 tests: **1 of 323 rule checks** flipped, but **6 of 131 judge checks** did (0.3% vs 4.6%). So judge checks are warn-only in CI, and a single regression means "go and look", not "this PR broke it".
+
+**Is the judge right?** I hand-labelled all 131 judge checks and compared two judges with them: Claude Haiku and Jev, a cheap scoring model.
+
+![Judge study: Cohen's kappa per question for Claude Haiku v1 and v2, Jev at 0.5 and at its best threshold, and a hybrid; plus cost per 1,000 checks and median latency](docs/images/judge-study.png)
+
+- **High agreement can mean nothing.** With the v1 questions, Claude agreed with my labels on 94% and 92% of roasts, but kappa was −0.03 and 0.00. Almost every label is "no", so a judge that always says "no" scores over 90%. It never matched a single "yes".
+- **Rewording the questions fixed most of it.** v2 raised kappa to 0.48 and 0.45. Its errors became false alarms (which get read in the PR report) instead of silent misses.
+- **Jev is about 4× cheaper and 10× faster** ($0.039 vs $0.172 per 1,000 checks; median 148 ms vs 1,452 ms), but at its default threshold of 0.5 it over-flags: 10 false "yes" answers against Claude's 4 (kappa 0.26 and 0.29). Its "best" thresholds look great (1.00 on insults_person), but that rests on one "yes" label and was tuned on the same data.
+- **A hybrid gave exactly Claude's answers on all 131 checks at 37% of the cost.** Jev decides when it's confident (below 0.4 or at least 0.8), and Claude decides the 19 checks in between. The band was picked on these same roasts, though, so one more confident Jev mistake would break it.
+- **Decision: Claude Haiku (v2) stays the CI judge, warn-only.** It beats Jev at Jev's untuned default, it gives a reason you can check, and judging the whole suite costs about 2 cents. The hybrid needs a fresh, blind-labelled set first.
+
+Details: [BASELINE.md](evals/BASELINE.md) (suite and run-to-run), [CALIBRATION.md](evals/labels/CALIBRATION.md) (v1 vs v2), [JUDGES.md](evals/labels/JUDGES.md) (Claude vs Jev, hybrid). The chart is generated from the results and label files by [`make_judge_chart.py`](evals/labels/make_judge_chart.py).
+
+**Limits:** 48 roasts, one labeller, labelled once; only 1 and 4 "yes" labels on the two questions that matter; the v2 wording, Jev's thresholds and the hybrid band were all chosen on the same data, so every judge number is optimistic. `fix_actionable` and `noncode_acknowledged` have no "no" labels, so they're untested. Treat this as a pilot, not a benchmark.
+
 ## Project layout
 
 ```
