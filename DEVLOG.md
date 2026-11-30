@@ -197,3 +197,34 @@
 - The human "ground truth" is noisy too; write the rules first and admit where you broke them.
 
 **Next:** Day 13, a second judge model, to see where two judges agree and disagree.
+
+
+## Day 13: a second judge (Jev) and a hybrid
+
+**Goal:** compare Claude Haiku with Jev (TypeSafe's non-generative decision model, via OpenRouter) as judges, scored against my hand labels.
+
+**What I built**
+- **prompt-ci** (part A): a Jev judge behind the same judge interface (it returns P(yes), no reason; the threshold turns it into yes/no, and changing the threshold is free because the probability is cached). `prompt-ci rejudge` re-asks only the judge checks from exactly what the original judge saw, with `--repeat N` for self-consistency. `calibrate` gained a threshold sweep and a flip rate.
+- **Code Roaster** (part B): rejudged my 48 labelled roasts with both judges, 3 times each, and wrote `evals/labels/JUDGES.md`.
+
+**Results** (131 checks; kappa on the two hard questions)
+| | Claude Haiku (v2) | Jev @ 0.5 |
+|---|---|---|
+| insults_person | 0.48 | 0.26 |
+| roast_contradicts_issues | 0.45 | 0.29 |
+| false alarms | 4 | 10 |
+| cost per 1,000 checks | $0.17 | $0.04 |
+| median latency | ~1.5 s | ~0.15 s |
+| explains itself | yes | no |
+
+- Jev over-flags at 0.5, but its probabilities rank the cases well: on insults_person any threshold from 0.74 to 0.97 matches my labels, **but that rests on one positive label** chosen on the same data.
+- Both judges miss the same hard cases, which points back to the question wording and my own label inconsistency (Day 12).
+- **Hybrid simulation (no new calls):** Jev decides when P(yes) < 0.4 or ≥ 0.8, Claude decides in between. It reproduced Claude's answers on all 131 checks, sending only 15% to Claude, at ~37% of the cost. It's fragile and tuned on the same data.
+- One case where Claude's reason argued "no" but it answered "yes" all 3 times; Jev got that one right.
+- Total cost of the study today: about 6 cents.
+
+**Decision:** keep Claude Haiku as the CI judge for now. Before trusting Jev or the hybrid: a held-out set labelled blind with more positive cases, thresholds fixed before scoring, and planted "no" cases for the easy questions.
+
+**What I learned**
+- A cheaper model can be useful even when it's "worse": as a first-pass filter, it only needs to be confident when it's right.
+- Probabilities need calibrating on your own labels. The default 0.5 cut-off was wrong for this task.
