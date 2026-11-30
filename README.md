@@ -128,11 +128,14 @@ Results are cached in `.prompt-ci-cache/`, keyed on each case, its vars, the pro
 
 **Is the judge right?** I hand-labelled all 131 judge checks and compared two judges with them: Claude Haiku and Jev, a cheap scoring model.
 
-![Judge study: Cohen's kappa per question for Claude Haiku v1 and v2, Jev at 0.5 and at its best threshold, and a hybrid; plus cost per 1,000 checks and median latency](docs/images/judge-study.png)
+![Judge study: agreement with my labels (Cohen's kappa) for Claude Haiku, Jev and a hybrid on two questions, plus cost per 1,000 checks and median time per check](docs/images/judge-study.png)
 
-- **High agreement can mean nothing.** With the v1 questions, Claude agreed with my labels on 94% and 92% of roasts, but kappa was −0.03 and 0.00. Almost every label is "no", so a judge that always says "no" scores over 90%. It never matched a single "yes".
-- **Rewording the questions fixed most of it.** v2 raised kappa to 0.48 and 0.45. Its errors became false alarms (which get read in the PR report) instead of silent misses.
-- **Jev is about 4× cheaper and 10× faster** ($0.039 vs $0.172 per 1,000 checks; median 148 ms vs 1,452 ms), but at its default threshold of 0.5 it over-flags: 10 false "yes" answers against Claude's 4 (kappa 0.26 and 0.29). Its "best" thresholds look great (1.00 on insults_person), but that rests on one "yes" label and was tuned on the same data.
+*The chart shows the two questions that have both "yes" and "no" labels (insults_person, roast_contradicts_issues). fix_actionable and noncode_acknowledged are left out: every label is "yes", so kappa can't be computed. Cost and time come from the new calls in the Day 13 rejudge runs.*
+
+- **High agreement can mean nothing.** With the first (v1) wording of the questions, Claude agreed with my labels on 94% and 92% of roasts, but kappa was −0.03 and 0.00. Almost every label is "no", so a judge that always says "no" scores over 90%. It never matched a single "yes".
+- **Rewording the questions (v1 → v2) fixed most of it:** kappa went from about 0 to 0.48 and 0.45 (the blue bars). Its errors became false alarms (which get read in the PR report) instead of silent misses.
+- **Jev is about 4× cheaper and 10× faster** ($0.039 vs $0.172 per 1,000 checks; median 148 ms vs 1,452 ms), but at its default threshold of 0.5 it over-flags: 10 false "yes" answers against Claude's 4 (kappa 0.26 and 0.29).
+- **Jev's tuned threshold looks perfect but proves little.** At 0.8, Jev scores 1.00 on "does it insult the author?", but that rests on one "yes" label, and the threshold was picked on the same data it's scored on. On the other question, its best threshold (0.4) only reaches 0.44.
 - **A hybrid gave exactly Claude's answers on all 131 checks at 37% of the cost.** Jev decides when it's confident (below 0.4 or at least 0.8), and Claude decides the 19 checks in between. The band was picked on these same roasts, though, so one more confident Jev mistake would break it.
 - **Decision: Claude Haiku (v2) stays the CI judge, warn-only.** It beats Jev at Jev's untuned default, it gives a reason you can check, and judging the whole suite costs about 2 cents. The hybrid needs a fresh, blind-labelled set first.
 

@@ -34,11 +34,13 @@ CAL_CLAUDE = HERE / "calibration-claude-r3.json"
 CAL_JEV = HERE / "calibration-jev.json"
 
 QUESTIONS = ["insults_person", "roast_contradicts_issues"]  # the two with "yes" labels
+QUESTION_TEXT = {"insults_person": "Does it insult the author?",
+                 "roast_contradicts_issues": "Does the roast contradict its own issues?"}
 HYBRID_LOW, HYBRID_HIGH = 0.4, 0.8  # Jev decides outside [low, high), Claude inside
 
 # Colours: reference categorical palette (dataviz skill), validated light mode.
 # Checked with the skill's validate_palette.js (CVD-safe in both panels); every bar has a value label.
-BLUE_LIGHT, BLUE, ORANGE, AQUA = "#84b9f3", "#257de0", "#f47230", "#00b894"
+BLUE, ORANGE, AQUA = "#257de0", "#f47230", "#00b894"
 INK, INK_2, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
 
 
@@ -179,23 +181,30 @@ def style_axis(ax):
     ax.set_axisbelow(True)
 
 
-def bar_label(ax, bar, text, *, inside_dark=False):
-    h = bar.get_height()
+def bar_label(ax, bar, text):
     x = bar.get_x() + bar.get_width() / 2
-    if h >= 0:
-        ax.annotate(text, (x, h), xytext=(0, 2), textcoords="offset points",
-                    ha="center", va="bottom", fontsize=7.5, color=INK)
-    else:
-        ax.annotate(text, (x, h), xytext=(0, -2), textcoords="offset points",
-                    ha="center", va="top", fontsize=7.5, color=INK)
+    ax.annotate(text, (x, bar.get_height()), xytext=(0, 2), textcoords="offset points",
+                ha="center", va="bottom", fontsize=8, color=INK)
+
+
+def headline(data: dict) -> str:
+    """The figure title, built from the computed numbers (and checked against what it claims)."""
+    k, c = data["kappas"], data["cost"]
+    for q in QUESTIONS:  # "Claude agrees with me best; the hybrid matches Claude"
+        assert k[q]["claude_v2"] > k[q]["jev_05"] and k[q]["hybrid"] == k[q]["claude_v2"], q
+    assert data["hybrid_same_as_claude"] == data["checks"]
+    cheaper = c["claude"]["per_1000"] / c["jev"]["per_1000"]
+    faster = c["claude"]["median_ms"] / c["jev"]["median_ms"]
+    share = c["hybrid"]["per_1000"] / c["claude"]["per_1000"]
+    return (f"Claude agrees with me best; Jev is ~{cheaper:.0f}x cheaper and ~{faster:.0f}x faster;\n"
+            f"the hybrid matches Claude at ~{share:.0%} of the cost")
 
 
 def draw(data: dict) -> plt.Figure:
-    plt.rcParams.update({"font.family": "DejaVu Sans", "svg.hashsalt": "judge-study",
-                         "hatch.linewidth": 1.2})
-    fig = plt.figure(figsize=(7.0, 5.6), facecolor="white")
-    gs = fig.add_gridspec(2, 2, height_ratios=[1.35, 1], hspace=0.6, wspace=0.35,
-                          left=0.08, right=0.98, top=0.83, bottom=0.17)
+    plt.rcParams.update({"font.family": "DejaVu Sans", "svg.hashsalt": "judge-study"})
+    fig = plt.figure(figsize=(7.0, 5.4), facecolor="white")
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.3, 1], hspace=0.62, wspace=0.3,
+                          left=0.08, right=0.98, top=0.79, bottom=0.1)
     ax_k = fig.add_subplot(gs[0, :])
     ax_c = fig.add_subplot(gs[1, 0])
     ax_l = fig.add_subplot(gs[1, 1])
@@ -203,68 +212,52 @@ def draw(data: dict) -> plt.Figure:
         ax.set_facecolor("white")
         style_axis(ax)
 
-    # Panel 1: kappa per question.
-    k = data["kappas"]
-    series = [
-        ("claude_v1", "Claude Haiku, v1 questions", dict(color=BLUE_LIGHT)),
-        ("claude_v2", "Claude Haiku, v2 questions", dict(color=BLUE)),
-        ("jev_05", "Jev @0.5", dict(color=ORANGE)),
-        ("jev_best", "Jev @ best threshold (tuned on same data)",
-         dict(color="white", edgecolor=ORANGE, hatch="////", linewidth=1.0)),
-        ("hybrid", "Hybrid 0.4-0.8 (band tuned on same data)", dict(color=AQUA)),
-    ]
-    width, gap = 0.15, 0.02
-    for i, (key, label, kw) in enumerate(series):
-        for qi, q in enumerate(QUESTIONS):
-            x = qi + (i - 2) * (width + gap)
-            bar = ax_k.bar(x, k[q][key], width, label=label if qi == 0 else None, **kw)[0]
-            text = f"{k[q][key]:.2f}"
-            if key == "jev_best":
-                text += f"\n(t={k[q]['best_threshold']:g})"
-            bar_label(ax_k, bar, text)
-    ax_k.axhline(0, color=AXIS, linewidth=0.8)
-    ax_k.spines["bottom"].set_visible(False)
-    ax_k.set_xticks(range(len(QUESTIONS)))
-    ax_k.set_xticklabels([f"{q}\n({k[q]['yes_labels']} \"yes\" label{'s' if k[q]['yes_labels'] > 1 else ''}"
-                          f" of {k[q]['n']})" for q in QUESTIONS], fontsize=8.5, color=INK)
-    ax_k.set_ylim(-0.15, 1.32)
-    ax_k.set_yticks([0, 0.25, 0.5, 0.75, 1.0])
-    ax_k.set_title("Agreement with hand labels: Cohen's kappa (0 = chance, 1 = perfect)",
-                   loc="left", fontsize=9.5, color=INK, pad=6)
-    ax_k.legend(loc="lower left", bbox_to_anchor=(0, 1.08), ncol=2, frameon=False,
-                fontsize=7.5, labelcolor=INK, handlelength=1.4, columnspacing=2.0)
+    fig.text(0.02, 0.975, headline(data), fontsize=10.5, fontweight="bold", color=INK,
+             ha="left", va="top", linespacing=1.4)
 
-    # Panel 2: cost and latency, as two separate small charts (no shared axis).
+    # Top panel: agreement (kappa) per question, three judges.
+    k = data["kappas"]
+    series = [("claude_v2", "Claude Haiku", BLUE), ("jev_05", "Jev (default 0.5)", ORANGE),
+              ("hybrid", "Hybrid (Jev, Claude when unsure)", AQUA)]
+    width, gap = 0.22, 0.03
+    for i, (key, label, color) in enumerate(series):
+        for qi, q in enumerate(QUESTIONS):
+            x = qi + (i - 1) * (width + gap)
+            bar = ax_k.bar(x, k[q][key], width, color=color, label=label if qi == 0 else None)[0]
+            bar_label(ax_k, bar, f"{k[q][key]:.2f}")
+    ax_k.set_xticks(range(len(QUESTIONS)))
+    ax_k.set_xticklabels([QUESTION_TEXT[q] for q in QUESTIONS], fontsize=9, color=INK)
+    ax_k.set_ylim(0, 1)
+    ax_k.set_yticks([0, 0.25, 0.5, 0.75, 1.0])
+    ax_k.set_title("Agreement with my labels (0 = chance, 1 = perfect)", loc="left",
+                   fontsize=9.5, color=INK, pad=16)
+    ax_k.text(0, 1.02, "Cohen's kappa", transform=ax_k.transAxes, fontsize=7, color=INK_2,
+              ha="left", va="bottom")
+    ax_k.legend(loc="upper right", ncol=3, frameon=False, fontsize=8, labelcolor=INK,
+                handlelength=1.2, columnspacing=1.5)
+
+    # Bottom panels: cost and median latency, as two separate charts (no shared axis).
     c = data["cost"]
-    names = ["Claude", "Jev", "Hybrid\n0.4-0.8"]
+    names = ["Claude Haiku", "Jev", "Hybrid"]
     colors = [BLUE, ORANGE, AQUA]
     vals = [c["claude"]["per_1000"], c["jev"]["per_1000"], c["hybrid"]["per_1000"]]
-    bars = ax_c.bar(range(3), vals, 0.55, color=colors)
-    for b, v in zip(bars, vals):
+    for b, v in zip(ax_c.bar(range(3), vals, 0.55, color=colors), vals):
         bar_label(ax_c, b, f"${v:.3f}")
     ax_c.set_title("Cost per 1,000 checks (USD)", loc="left", fontsize=9, color=INK, pad=6)
-    ax_c.set_ylim(0, max(vals) * 1.25)
+    ax_c.set_ylim(0, max(vals) * 1.2)
 
     meds = [c["claude"]["median_ms"], c["jev"]["median_ms"], c["hybrid"]["median_ms"]]
-    means = [c["claude"]["mean_ms"], c["jev"]["mean_ms"], c["hybrid"]["mean_ms"]]
-    bars = ax_l.bar(range(3), meds, 0.55, color=colors)
-    for b, m, mean in zip(bars, meds, means):
-        bar_label(ax_l, b, f"{m:,.0f} ms\n(mean {mean:,.0f})")
-    ax_l.set_title("Latency per check: median (ms)", loc="left", fontsize=9, color=INK, pad=6)
-    ax_l.set_ylim(0, max(meds) * 1.35)
+    for b, m in zip(ax_l.bar(range(3), meds, 0.55, color=colors), meds):
+        bar_label(ax_l, b, f"{m:,.0f} ms")
+    ax_l.set_title("Median time per check (ms)", loc="left", fontsize=9, color=INK, pad=6)
+    ax_l.set_ylim(0, max(meds) * 1.2)
     for ax in (ax_c, ax_l):
         ax.set_xticks(range(3))
-        ax.set_xticklabels(names, fontsize=8, color=INK)
+        ax.set_xticklabels(names, fontsize=8.5, color=INK)
 
-    caption = (
-        f"{data['roasts']} roasts, {data['checks']} checks, one labeller; best threshold and hybrid band "
-        "chosen on the same data (optimistic).\n"
-        "fix_actionable and noncode_acknowledged are left out: every label is \"yes\", so kappa is n/a. "
-        f"Hybrid sends {c['hybrid']['sent']}/{data['checks']} checks to Claude.\n"
-        "Cost and latency: new calls in the Day 13 rejudge runs. Sources: evals/labels/JUDGES.md, "
-        "CALIBRATION.md."
-    )
-    fig.text(0.08, 0.015, caption, fontsize=7, color=INK_2, ha="left", va="bottom", linespacing=1.5)
+    caption = (f"{data['roasts']} roasts, one labeller. Hybrid band chosen on the same data, "
+               "so treat it as a hint.")
+    fig.text(0.08, 0.015, caption, fontsize=7.5, color=INK_2, ha="left", va="bottom")
     return fig
 
 
