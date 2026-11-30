@@ -228,3 +228,25 @@
 **What I learned**
 - A cheaper model can be useful even when it's "worse": as a first-pass filter, it only needs to be confident when it's right.
 - Probabilities need calibrating on your own labels. The default 0.5 cut-off was wrong for this task.
+
+
+## Day 14: one chart and a Results section
+
+**Goal:** turn two weeks of eval work into something a reader gets in 60 seconds.
+
+**What I built**
+- `evals/labels/make_judge_chart.py`: rebuilds the judge-study chart (`docs/images/judge-study.png`) from the results and label files. No numbers are hard-coded, every value is checked against the calibration files, and the output is identical on every run. The headline is computed too, and the script stops with an error if the story no longer holds.
+- README "Results" section: the eval suite in numbers, the run-to-run finding, the judge study with the chart, and honest limits.
+- prompt-ci README: a short "Used in practice: Code Roaster" case study with headline numbers and links back to this repo.
+
+![Judge study](docs/images/judge-study.png)
+
+**What changed along the way**
+- My first chart had 5 series and jargon ("kappa", code names, a hatched "tuned" bar). Someone outside the project understood only half of it. I cut it to 3 judges, plain-language questions and a one-sentence headline, and moved the details into the README.
+- The agent checked every number against the files and corrected my own summary: "95% agreement but kappa ~0" mixed overall and per-question numbers. The accurate version is 94%/92% agreement with kappa −0.03/0.00 per question.
+
+**What I learned**
+- A results chart should make one point. Put the caveats in the text, not in extra bars.
+- Generate charts from data with checks, so the README can't drift from the evidence.
+
+**Next:** Day 15: polish, make the repos public (after a secret scan of the full history), demo GIF, pin repos, resume bullets.
