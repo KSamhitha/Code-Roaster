@@ -2,6 +2,12 @@
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+credentials*.json
+
+# Local agent prompts (not part of the repo)
+docs/agent-prompts/
 
 # Python
 __pycache__/
