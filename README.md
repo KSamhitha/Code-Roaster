@@ -111,6 +111,8 @@ Results are cached in `.prompt-ci-cache/`, keyed on each case, its vars, the pro
 
 **When the job fails:** only on a regression (a test that passed in the baseline and fails now, or a pass-rate drop outside `llm_judge`) or a broken suite. It does not fail on the baseline's known failures (prompt-ci exit code 1). A new judge failure is listed under "needs review", which doesn't fail the job. To change the baseline on purpose, see [evals/baseline/README.md](evals/baseline/README.md).
 
+**Prompt CI caught a regression.** A deliberately weakened roast prompt ([PR #2](https://github.com/KSamhitha/Code-Roaster/pull/2), never merged) was caught by the paid `evals` job: 6 regressions, and the pass-rate gate failed (98.5% → 94.4%; tests passing 39 → 29). The run cost $1.07, and the prediction was written before it ran. Write-up: [docs/regression-demo.md](docs/regression-demo.md).
+
 ## Results
 
 **The suite in numbers** (CI baseline, [evals/BASELINE.md](evals/BASELINE.md)):
