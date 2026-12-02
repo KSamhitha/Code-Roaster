@@ -250,3 +250,27 @@
 - Generate charts from data with checks, so the README can't drift from the evidence.
 
 **Next:** Day 15: polish, make the repos public (after a secret scan of the full history), demo GIF, pin repos, resume bullets.
+
+
+## Day 15: proof, polish and going public
+
+**Goal:** show Prompt CI catching a real regression, then publish both repos safely.
+
+**Regression demo (PR #2, never merged)**
+- Deliberately weakened the roast prompt the way a well-meaning editor might ("be thorough, report anything that could go wrong"; "there is almost always a bug"). The free checks stayed green; only the paid evals could catch it.
+- The agent wrote its prediction *before* the run: 27–33 of 48 tests passing. Result: **29/48** (was 39), **6 regressions**, pass-rate gate failed (98.5% → 94.4%), cost $1.07. The bot posted ❌ on the PR.
+- Surprise: two planted bugs were found but put on the wrong line. The sentence I deleted was the only place the prompt asked for line numbers, so one innocent-looking sentence was doing important work.
+- Found a blind spot in my own tool: `compare` doesn't flag new failing checks inside tests that were already failing (it would have shown 9 regressions, not 6). Logged as the next fix.
+- Write-up on main: `docs/regression-demo.md`; the bad prompt never reached main.
+
+**Going public**
+- Scanned both repos' full history (all branches) before publishing: secret patterns, my real key values (0 matches), gitleaks (no leaks), commit emails (all noreply), local paths and personal info (none). Added agent prompts and key-file patterns to `.gitignore`.
+- Made both repos public, required approval for outside contributors' workflow runs, filled in the About boxes, and checked everything in a logged-out window.
+
+**Polish**
+- Code-Roaster README leads with a screenshot of a real roast and links the regression demo.
+- Prompt-CI README shows the judge-study chart and the PR comment, and has a "Known limitations / next" section.
+
+**What I learned**
+- A demo is only convincing if you write the prediction down first.
+- "Public" means the whole history, so scan every commit, not just the latest files.
